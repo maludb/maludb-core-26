@@ -12,7 +12,7 @@
 
 #include <jansson.h>
 
-#define MC2DBD_VERSION       "0.1.0"
+#define MC2DBD_VERSION       "0.2.0"
 #define MC2DBD_PROTOCOL_VER  "2025-11-25"
 #define MC2DBD_DEFAULT_HOST  "127.0.0.1"
 #define MC2DBD_DEFAULT_PORT  5329
@@ -35,6 +35,10 @@
 #define JSONRPC_METHOD_NOT_FOUND -32601
 #define JSONRPC_INVALID_PARAMS  -32602
 #define JSONRPC_INTERNAL_ERROR  -32603
+/* MaluDB-specific (server-defined range -32000..-32099): the daemon
+ * runs with --require-principal and the request named no
+ * X-MaluDB-Principal. */
+#define JSONRPC_PRINCIPAL_REQUIRED -32001
 
 typedef struct mc2dbd_config {
     char *bind_host;       /* default 127.0.0.1 */
@@ -45,6 +49,8 @@ typedef struct mc2dbd_config {
     char *tls_cert_path;
     char *tls_key_path;
     bool  foreground;      /* don't daemonize */
+    bool  require_principal; /* refuse tools/list + tools/call without
+                              * X-MaluDB-Principal (-32001) */
 } mc2dbd_config;
 
 void mc2dbd_log(const char *level, const char *fmt, ...)

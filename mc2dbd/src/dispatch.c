@@ -58,6 +58,7 @@ static void dispatch_sql_function(PGconn *conn,
                                   json_t *tool_meta,
                                   json_t *arguments,
                                   const char *request_user,
+                                  const mc2dbd_principal *principal,
                                   mc2dbd_tool_result *out)
 {
     const char *func_sig = json_string_value(json_object_get(tool_meta,
@@ -89,6 +90,15 @@ static void dispatch_sql_function(PGconn *conn,
     PGresult *bx = PQexec(conn, "BEGIN");
     PQclear(bx);
 
+    /* Who is asking (0.106.0): SET LOCAL the principal settings inside
+     * this transaction, before the request context opens, so every
+     * statement the tool runs is scoped by the engine. */
+    if (!db_bind_principal(conn, principal, err_buf, sizeof err_buf)) {
+        bx = PQexec(conn, "ROLLBACK"); PQclear(bx);
+        set_error(out, MC2DB_ERR_INTERNAL, err_buf[0] ? err_buf : "principal binding failed");
+        return;
+    }
+
     if (!db_begin_request(conn, call_id_uuid, tool_name, err_buf, sizeof err_buf)) {
         bx = PQexec(conn, "ROLLBACK"); PQclear(bx);
         set_error(out, MC2DB_ERR_INTERNAL, err_buf[0] ? err_buf : "begin_request failed");
@@ -110,6 +120,7 @@ static void dispatch_sql_function(PGconn *conn,
     json_object_set_new(ctx, "call_id", json_string(call_id_uuid));
     json_object_set_new(ctx, "request_user",
         json_string(request_user ? request_user : "anonymous"));
+    mc2dbd_principal_to_context(principal, ctx);
     char *ctx_text = json_dumps(ctx, JSON_COMPACT);
     json_decref(ctx);
 
@@ -199,6 +210,7 @@ void dispatch_tool(PGconn *conn,
                    json_t *tool_meta,
                    json_t *arguments,
                    const char *request_user,
+                   const mc2dbd_principal *principal,
                    mc2dbd_tool_result *out)
 {
     int t0 = now_ms();
@@ -215,10 +227,10 @@ void dispatch_tool(PGconn *conn,
         set_error(out, MC2DB_ERR_INTERNAL, "tool has no implementation_type");
     } else if (strcmp(impl, "sql_function") == 0) {
         dispatch_sql_function(conn, call_id_uuid, tool_meta, arguments,
-                              request_user, out);
+                              request_user, principal, out);
     } else if (strcmp(impl, "external_exec") == 0) {
         dispatch_external_exec(conn, call_id_uuid, tool_meta, arguments,
-                               request_user, out);
+                               request_user, principal, out);
     } else if (strcmp(impl, "mcp_proxy") == 0) {
         dispatch_mcp_proxy(conn, call_id_uuid, tool_meta, arguments,
                            request_user, out);
@@ -232,7 +244,7 @@ void dispatch_tool(PGconn *conn,
     }
 
     db_audit_write(conn, call_id_uuid, tool_id, tool_name, impl ? impl : "unknown",
-                   request_user,
+                   request_user, principal,
                    !out->is_error,
                    out->error_code,
                    out->error_message,

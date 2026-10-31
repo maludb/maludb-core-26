@@ -7,6 +7,51 @@ versions correspond to the extension migration chain
 
 ## Unreleased
 
+### MC2DB listener 0.2.0 — principal binding (maludb_core 0.106.0)
+
+**The listener becomes the trust boundary 0.106.0 asks for.** Until now
+`maludb_mc2dbd` checked one shared bearer token and never set the
+0.106.0 session settings, so every tool call ran unrestricted at
+tenant level. It now reads the same three headers as the python API —
+`X-MaluDB-Principal`, `X-MaluDB-Scopes` (a JSON array of strings or a
+comma list; narrows, never widens, the stored grants) and
+`X-MaluDB-Readonly` — on `tools/call` and `tools/list`, validates them
+before any SQL, and inside the request transaction (`BEGIN` …
+`mc2db._begin_request` … `_end_request` … `COMMIT`) runs parameterised
+`set_config('maludb_core.principal_ref' | 'principal_scopes' |
+'principal_readonly', $n, true)` calls, so the engine's row policies and
+triggers scope everything the tool runs. Extension version unchanged.
+
+- **Unchanged by default.** No `X-MaluDB-Principal` → unrestricted, as
+  before. `--require-principal` / `REQUIRE_PRINCIPAL=1` refuses a bare
+  `tools/call` or `tools/list` with JSON-RPC `-32001 principal required`
+  (`initialize` / `ping` still answer). MaluOS sets it once its memory
+  face is the listener's only caller.
+- **Malformed is refused, unknown is served.** A ref outside
+  `^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,119}$`, scopes that are not an array
+  of scope names, a readonly value that is not true/false, or scopes /
+  readonly without a principal → `-32602` before any SQL, no audit row.
+  An unknown or disabled principal is the engine's call: it answers with
+  an empty scope set.
+- **Context and audit.** The tool `context` jsonb carries
+  `principal_ref`, `principal_scopes`, `readonly` beside `request_user`
+  (also in the `external_exec` stdin envelope, as data). The audit row
+  records `principal_ref` / `principal_scopes` / `principal_readonly`
+  beside `request_user` as soon as `malu$mc2db_invocation` has those
+  columns — a later extension release adds them; the listener probes
+  per request and warns when a bound call went unrecorded.
+- **Tests:** `make -C mc2dbd test` grows from 28 to 43 checks: a
+  `r107.whoami` tool reporting `maludb_core.current_principal_ref()` and
+  `principal_scopes()`, binding / narrowing / readonly / unknown
+  principal, ten malformed-header shapes, bound `tools/list`, and a
+  second daemon under `REQUIRE_PRINCIPAL=1`. The harness now sweeps
+  stale `r107.test.%` servers from an aborted run before seeding.
+- Docs: `docs/maludb-mc2dbd-contract.md` (new "Principal binding"
+  section; which part of R1.1-7 this lands and what still waits:
+  per-account tokens, per-tool grants, filtered discovery),
+  `docs/user-manual.md` §14 / §16, `mc2dbd/README.md`,
+  `mc2dbd/etc/maludb-mc2dbd.conf.example`, `maludb_mc2dbd(8)`.
+
 ### Platform — Ubuntu 26.04 / PostgreSQL 18 (maludb-core-26)
 
 **This repository moves to Ubuntu 26.04 LTS (resolute) + PostgreSQL 18

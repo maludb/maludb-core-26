@@ -20,6 +20,21 @@ PG_CONNINFO="host=/var/run/postgresql user=maludb_mc2dbd dbname=maludb"
 # listener accepts unauthenticated requests (development only).
 # BEARER_TOKEN=replace-with-a-long-random-secret
 
+# Principal binding (maludb_core 0.106.0). Every tools/list and
+# tools/call may name who is asking with three request headers:
+#   X-MaluDB-Principal: agent:44              (required for the other two)
+#   X-MaluDB-Scopes:    ["agent:44","dept:3"] (JSON array or a,b,c; narrows,
+#                                              never widens, the stored grants)
+#   X-MaluDB-Readonly:  true                  (refuse every scoped write)
+# The listener SET LOCALs maludb_core.principal_ref / principal_scopes /
+# principal_readonly inside the request transaction, so the engine's row
+# policies enforce them. A request without X-MaluDB-Principal runs
+# unrestricted (the pre-0.106.0 behaviour) — unless REQUIRE_PRINCIPAL is
+# set, in which case it is refused with JSON-RPC error -32001
+# "principal required". Set it once every caller is a service that
+# names its principal (MaluOS sets it for its memory face).
+# REQUIRE_PRINCIPAL=1
+
 # TLS. Default off — production deployments either enable here or run
 # behind an NGINX terminator. The R1.0 listener uses libmicrohttpd's
 # GnuTLS support when TLS=true.

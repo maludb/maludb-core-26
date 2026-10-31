@@ -165,7 +165,8 @@ static char *
 build_envelope(const exec_meta *m,
                const char *call_id_uuid,
                json_t *arguments,
-               const char *request_user)
+               const char *request_user,
+               const mc2dbd_principal *principal)
 {
     json_t *env = json_object();
     json_object_set_new(env, "tool_name", json_string(m->tool_name ? m->tool_name : ""));
@@ -177,6 +178,10 @@ build_envelope(const exec_meta *m,
     json_object_set_new(ctx, "request_user",
         json_string(request_user ? request_user : "anonymous"));
     json_object_set_new(ctx, "protocol_version", json_string(MC2DBD_PROTOCOL_VER));
+    /* The principal travels to the child as data only: an external
+     * tool that talks to PostgreSQL itself must bind it on its own
+     * connection — the listener's SET LOCAL cannot reach there. */
+    mc2dbd_principal_to_context(principal, ctx);
     json_object_set_new(env, "context", ctx);
 
     char *out = json_dumps(env, JSON_COMPACT);
@@ -528,6 +533,7 @@ dispatch_external_exec(PGconn *conn,
                        json_t *tool_meta,
                        json_t *arguments,
                        const char *request_user,
+                       const mc2dbd_principal *principal,
                        mc2dbd_tool_result *out)
 {
     int64_t tool_id = (int64_t) json_integer_value(json_object_get(tool_meta, "tool_id"));
@@ -558,7 +564,7 @@ dispatch_external_exec(PGconn *conn,
         return;
     }
 
-    char *envelope = build_envelope(&meta, call_id_uuid, arguments, request_user);
+    char *envelope = build_envelope(&meta, call_id_uuid, arguments, request_user, principal);
     if (!envelope) {
         set_err(out, MC2DB_ERR_INTERNAL, "failed to build stdin envelope");
         exec_meta_free(&meta);

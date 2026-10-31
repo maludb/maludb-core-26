@@ -19,14 +19,17 @@ typedef struct mc2dbd_tool_result {
 void mc2dbd_tool_result_init(mc2dbd_tool_result *r);
 void mc2dbd_tool_result_free(mc2dbd_tool_result *r);
 
-/* Dispatch a tool call. tool_meta is what db_tool_lookup returned.
- * On return r->is_error tells the caller whether to surface as a tool
- * execution error; protocol errors are handled at a higher layer. */
+/* Dispatch a tool call. tool_meta is what db_tool_lookup returned;
+ * principal is the parsed X-MaluDB-Principal binding (unbound when
+ * principal->ref is NULL). On return r->is_error tells the caller
+ * whether to surface as a tool execution error; protocol errors are
+ * handled at a higher layer. */
 void dispatch_tool(PGconn *conn,
                    const char *call_id_uuid,
                    json_t *tool_meta,
                    json_t *arguments,
                    const char *request_user,
+                   const mc2dbd_principal *principal,
                    mc2dbd_tool_result *out);
 
 #endif /* MC2DBD_DISPATCH_H */

@@ -68,6 +68,24 @@ on every request. May also be set via the
 .B MALUDB_MC2DBD_TOKEN
 environment variable.
 .TP
+.B \-\-require-principal
+Refuse a
+.I tools/call
+or
+.I tools/list
+request that carries no
+.I X-MaluDB-Principal
+header with JSON-RPC error \-32001 "principal required". Without this
+flag such a request runs unrestricted at tenant level, as before
+maludb_core 0.106.0. A request that names a principal is bound to it
+inside its transaction (SET LOCAL maludb_core.principal_ref,
+principal_scopes from
+.IR X-MaluDB-Scopes ,
+principal_readonly from
+.IR X-MaluDB-Readonly )
+whether or not the flag is set. May also be set via
+.BR REQUIRE_PRINCIPAL=1 .
+.TP
 .B \-\-foreground
 Run in the foreground (do not daemonize). This is the default mode
 used by the
@@ -99,6 +117,10 @@ Optional TLS material referenced by
 .B MALUDB_MC2DBD_TOKEN
 Bearer token required on every request (alternative to
 .BR \-\-bearer-token ).
+.TP
+.B REQUIRE_PRINCIPAL
+When truthy (1, true, yes, on), equivalent to
+.BR \-\-require-principal .
 .TP
 .BR PGHOST ", " PGDATABASE ", " PGUSER ", " PGPASSWORD
 Standard libpq fallbacks when
