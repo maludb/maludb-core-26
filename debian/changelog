@@ -1,3 +1,19 @@
+maludb (0.107.0-1) resolute; urgency=medium
+
+  * Extension 0.107.0: principals and scopes reach claims, facts, SVPOR
+    statements and attributes (principal_ref + scope, the RESTRICTIVE
+    principal_scope policy and the stamp trigger on all four; NULL scope
+    reads as 'default', nothing backfilled). register_claim / register_fact
+    take p_scope; memory_ingest_edge, memory_ingest_extraction and
+    graph_import stamp the statements they write with their namespace;
+    maludb_set_scope moves a claim, a fact or a statement. Re-run
+    enable_memory_schema per tenant (194 -> 198 objects).
+  * The MC2DB invocation audit row carries the bound principal, its scopes
+    and the readonly flag (written by mc2dbd 0.2.0).
+  * 105/105 pg_regress on PostgreSQL 18 (new: principal_scoping_claims).
+
+ -- Edward Honour <ed@maludb.org>  Fri, 31 Oct 2026 18:30:00 +0000
+
 maludb (0.106.0-1) resolute; urgency=medium
 
   * Platform conversion: Ubuntu 26.04 LTS (resolute) + PostgreSQL 18.

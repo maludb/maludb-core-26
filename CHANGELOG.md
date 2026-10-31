@@ -36,6 +36,66 @@ logsd, pageindexd, mcp-broker, CLI and Python driver suites. The Ubuntu
   longer allowed-fail); sanitizer and static-analysis jobs on PG 18 with
   clang-21.
 
+### 0.107.0
+
+**Principals and scopes reach claims, facts and SVPOR statements.** 0.106.0
+enforced the principal's reach on source packages, documents, memories,
+episodes, chat sessions and pools, and admitted that claims, facts, statements
+and their attributes kept tenant-level policies only — a principal-bound
+session still read every claim and every edge in its tenant. Now:
+
+- **`principal_ref` + `scope`** on `malu$claim`, `malu$fact`,
+  `malu$svpor_statement` and `malu$svpor_attribute`. A row written before this
+  release has no scope and reads as `default`, exactly as 0.106.0 treats a
+  memory; nothing is backfilled. The 0.106.0 stamp trigger runs on all four:
+  a row is stamped with its author whatever the caller claims, lands in the
+  principal's home scope when it names none, and a principal changes or deletes
+  only what it may write.
+- **The RESTRICTIVE policy `principal_scope`** on all four, beside the
+  untouched `tenant_owner`. A claim and a fact are checked against their own
+  `sensitivity`. A statement has none: with a source package it is as readable
+  as that source (the document rule); without one it counts as `internal`. An
+  attribute counts as `internal`. `malu$fact_claim` needs no policy of its own —
+  `tenant_via_fact` looks the fact up under these.
+- **`register_claim(..., p_scope)` / `register_fact(..., p_scope)`** — NULL
+  means the trigger's choice (the principal's home scope, or none). The
+  signature changes, so the old overloads are dropped (two differing only in a
+  defaulted trailing argument would make every call ambiguous); the `/v3/claim`
+  and `/v3/fact` REST routes and any MC2DB registration holding the old OIDs are
+  re-pointed and gain `p_scope`.
+- **Ingest stamps what it writes.** `maludb_memory_ingest_edge`,
+  `maludb_memory_ingest_extraction` and `maludb_graph_import` give the
+  statements and attributes they create the namespace as their scope (graph
+  import now passes its namespace to the extraction worker at all, so its
+  edges also go through the write check). A repeated assertion keeps the scope
+  it has — a legacy NULL adopts the new one — as a document keeps the namespace
+  of its first edge. A document's tag edges (`_document_graph_link`) live in
+  the document's scope; a reindex (`maludb_memory_reindex_apply`) re-derives in
+  the document's scope. `maludb_set_scope` moves a `claim`, a `fact` or a
+  `statement` (its attributes move with it).
+- **Views.** `maludb_claim` / `maludb_fact` carry the principal predicate inside
+  the view, as `maludb_memory` does (the extension owns them, so row security
+  does not reach them); `maludb_svpor_statement` / `maludb_svpor_attribute` are
+  `security_invoker` views and inherit the policy. All four expose
+  `principal_ref` and `scope` as trailing columns.
+- **Search.** `text_search`, `execute_retrieval` and `advanced_retrieve` run as
+  the caller and read the base tables under the policies — verified, nothing to
+  add. `maludb_note_search` (a SECURITY DEFINER worker) now filters on the
+  statement's scope besides the document's.
+- **MC2DB:** the invocation audit row carries the bound principal, its scopes
+  and the readonly flag (written by mc2dbd 0.2.0) — `principal_ref text`,
+  `principal_scopes jsonb`, `principal_readonly boolean` on
+  `malu$mc2db_invocation`, nullable, no policy change.
+
+**After upgrading, re-run `maludb_core.enable_memory_schema('<tenant>')` for
+every tenant** (194 → 198 objects). Until then a tenant keeps its 0.106.0
+views: the statement and attribute views already hide what the policies hide;
+`maludb_claim` / `maludb_fact` filter only once rebuilt. The shared library is
+unchanged.
+
+Regress tests: `principal_scoping_claims` (105 in all). See
+`docs/principal-scoping.md`.
+
 ### 0.106.0
 
 **The engine learns who is asking: principals, scopes and a sensitivity ceiling
