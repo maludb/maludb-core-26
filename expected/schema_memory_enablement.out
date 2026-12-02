@@ -174,7 +174,7 @@ ERROR:  enable_memory_schema: refusing to replace unmanaged view sme_block.malud
 CONTEXT:  PL/pgSQL function _memory_schema_assert_object_slot(name,name,text) line 39 at RAISE
 SQL statement "SELECT maludb_core._memory_schema_assert_object_slot(p_schema, 'maludb_document', 'view')"
 PL/pgSQL function _enable_memory_schema_ingest_facade(name) line 7 at PERFORM
-PL/pgSQL function enable_memory_schema(name) line 37 at assignment
+PL/pgSQL function enable_memory_schema(name) line 101 at assignment
 RESET ROLE;
 SET search_path TO maludb_core, public;
 DROP SCHEMA sme_block CASCADE;

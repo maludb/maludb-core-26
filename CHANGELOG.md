@@ -139,6 +139,55 @@ logsd, pageindexd, mcp-broker, CLI and Python driver suites. The Ubuntu
   longer allowed-fail); sanitizer and static-analysis jobs on PG 18 with
   clang-21.
 
+### 0.107.1
+
+**Security fixes from the 2026-12-02 code review.** No table changes and no
+facade changes: `ALTER EXTENSION maludb_core UPDATE` is the whole upgrade,
+tenant schemas do not need `enable_memory_schema` re-run.
+
+- **LLM requests and responses were readable across tenants.** The row
+  policies on `malu$model_request` / `malu$model_response` were still the
+  0.3.0 ones (`account_id IS NULL OR account_id = <mine>`). Requests made
+  for a tenant schema carry `owner_schema` and no account, so any role with
+  table access (`maludb_llm_executor`, `maludb_llm_prompt_author`,
+  `maludb_llm_auditor`) read every tenant's prompts and completions. A row
+  stamped with a tenant schema is now visible, and writable, only from that
+  schema; rows of the shared account-based flow (`owner_schema` =
+  `maludb_core` / `public`) keep the account rule.
+- **`vector_search_by_tags`** (the tenant `maludb_vector_search` facade)
+  applies the session principal's sensitivity ceiling, as
+  `maludb_memory_search` already did. It returns chunk text, so a principal
+  capped at `internal` read `restricted` sources through it.
+- **`semantic_search`** answered `true` for every kind it did not check
+  when a principal was bound. Claims, facts, SVPOR statements and memory
+  detail objects are now tested against their own policies; verbs stay
+  tenant-wide vocabulary; an unknown kind is hidden.
+- **`jwt_verify`** is `SECURITY DEFINER`. It was granted to
+  `maludb_memory_executor`, which could never use it: the key table's
+  policy shows that role no rows. `maludb_memory_auditor` (a `BYPASSRLS`
+  role) loses `SELECT` on `malu$jwt_signing_key`, where it read HS256
+  secrets — enough to mint tokens — and reads the new view
+  `malu_jwt_signing_key_public` instead (every key; `public_jwk` is NULL
+  and `secret_withheld` true for a symmetric one).
+- **`enable_memory_schema` no longer drops what a tenant built.** Every
+  re-run dropped 15 facade views `CASCADE`, taking any view, materialized
+  view or function a tenant had written on top of them, with a NOTICE. It
+  now refuses and names them. `SET maludb_core.enable_schema_drop_dependents
+  = on` restores the old behaviour deliberately.
+- **`maludb-bootstrap`** takes the key material back from the listener
+  role after its blanket grants: no access to `malu$secret_master_key`,
+  `malu$auth_pepper`, `malu$jwt_signing_key`, or to the helper functions
+  that return the master key and the pepper. Existing installations: run
+  the same `REVOKE`s once (they are in the script).
+- Not changed, on purpose: `maludb_model_provider.secret_ref` stays
+  visible to the tenant that set it (it is a pointer, never the secret);
+  signing keys stay in `pg_dump` (a restored database must verify the
+  tokens it issued).
+
+107/107 `pg_regress` (new: `security_01071`); a database upgraded from
+0.106.0 has the same catalog as a fresh 0.107.1 install
+(`scripts/maludb-ext-snapshot.sql`, empty diff).
+
 ### 0.107.0
 
 **Principals and scopes reach claims, facts and SVPOR statements.** 0.106.0
