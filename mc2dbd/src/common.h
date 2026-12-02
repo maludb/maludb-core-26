@@ -12,7 +12,7 @@
 
 #include <jansson.h>
 
-#define MC2DBD_VERSION       "0.1.0"
+#define MC2DBD_VERSION       "0.1.1"
 #define MC2DBD_PROTOCOL_VER  "2025-11-25"
 #define MC2DBD_DEFAULT_HOST  "127.0.0.1"
 #define MC2DBD_DEFAULT_PORT  5329

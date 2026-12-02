@@ -124,16 +124,29 @@ load_proxy_meta(PGconn *conn, int64_t tool_id, proxy_meta *out,
 
 /* ---- HTTP transport (libcurl) -------------------------------------- */
 
+/* Upper bound on a buffered upstream response when the tool row sets no
+ * max_output_bytes of its own. */
+#define CURL_BUF_HARDCAP ((size_t)16 * 1024 * 1024)
+
 typedef struct curl_buf {
     char  *data;
     size_t len;
     size_t cap;
+    size_t limit;   /* 0 = no limit; otherwise stop the transfer past this */
+    bool   over;    /* set when the limit stopped the transfer */
 } curl_buf;
 
 static size_t curl_writefn(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     curl_buf *b = (curl_buf *)userdata;
     size_t n = size * nmemb;
+    /* Enforce the limit while receiving, not after: returning a short
+     * count makes libcurl abort the transfer (CURLE_WRITE_ERROR), so an
+     * oversized or endless upstream body is never held in memory. */
+    if (b->limit > 0 && b->len + n > b->limit) {
+        b->over = true;
+        return 0;
+    }
     if (b->len + n + 1 > b->cap) {
         size_t nc = b->cap ? b->cap : 4096;
         while (nc < b->len + n + 1) nc *= 2;
@@ -160,6 +173,7 @@ proxy_http(const char *url, const char *body, long timeout_ms,
         return -1;
     }
     curl_buf cb = {0};
+    cb.limit = max_output_bytes > 0 ? max_output_bytes : CURL_BUF_HARDCAP;
     struct curl_slist *hdrs = NULL;
     hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
     hdrs = curl_slist_append(hdrs, "Accept: application/json");
@@ -175,6 +189,10 @@ proxy_http(const char *url, const char *body, long timeout_ms,
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    /* A tool URL is an HTTP endpoint. Without this libcurl would also
+     * accept file://, gopher://, dict:// and the rest. */
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
 
     CURLcode rc = curl_easy_perform(h);
     long status = 0;
@@ -182,6 +200,12 @@ proxy_http(const char *url, const char *body, long timeout_ms,
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(h);
 
+    if (cb.over) {
+        snprintf(err, errsz, "remote response exceeds max_output_bytes=%zu",
+                 cb.limit);
+        free(cb.data);
+        return -1;
+    }
     if (rc != CURLE_OK) {
         snprintf(err, errsz, "curl: %s", curl_easy_strerror(rc));
         free(cb.data);

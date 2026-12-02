@@ -6,6 +6,9 @@
 
 #include <microhttpd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netdb.h>
 
 /* Per-request state — accumulates POST body and tracks completion. */
 typedef struct req_state {
@@ -48,6 +51,22 @@ static MHD_RESULT_TYPE send_json(struct MHD_Connection *c, unsigned status,
     return rc;
 }
 
+/* Compare the presented token with the configured one without an early
+ * exit on the first differing byte, so response time does not reveal how
+ * much of a guess was right. The length of the configured token is not
+ * treated as secret. */
+static bool token_eq(const char *presented, const char *expected)
+{
+    size_t plen = strlen(presented);
+    size_t elen = strlen(expected);
+    unsigned char diff = (unsigned char)(plen != elen);
+    for (size_t i = 0; i < elen; i++) {
+        unsigned char pc = i < plen ? (unsigned char)presented[i] : 0;
+        diff |= (unsigned char)(pc ^ (unsigned char)expected[i]);
+    }
+    return diff == 0;
+}
+
 static bool auth_ok(struct MHD_Connection *c)
 {
     if (!g_cfg->bearer_token || !*g_cfg->bearer_token) return true;
@@ -55,7 +74,17 @@ static bool auth_ok(struct MHD_Connection *c)
                                                 "Authorization");
     if (!h) return false;
     if (strncmp(h, "Bearer ", 7) != 0) return false;
-    return strcmp(h + 7, g_cfg->bearer_token) == 0;
+    return token_eq(h + 7, g_cfg->bearer_token);
+}
+
+static MHD_RESULT_TYPE send_unauthorized(struct MHD_Connection *c)
+{
+    struct MHD_Response *r = MHD_create_response_from_buffer(
+        13, (void*)"unauthorized\n", MHD_RESPMEM_PERSISTENT);
+    MHD_add_response_header(r, "WWW-Authenticate", "Bearer");
+    MHD_RESULT_TYPE rc = MHD_queue_response(c, MHD_HTTP_UNAUTHORIZED, r);
+    MHD_destroy_response(r);
+    return rc;
 }
 
 static MHD_RESULT_TYPE handle(void *cls,
@@ -74,10 +103,11 @@ static MHD_RESULT_TYPE handle(void *cls,
     }
 
     if (strcmp(method, "GET") == 0 && strcmp(url, "/metrics") == 0) {
-        /* Prometheus scrape endpoint. Same binding policy as /healthz —
-         * unauthenticated, intended for cluster-internal Prometheus.
-         * The listener binds to 127.0.0.1 by default so external
-         * exposure requires explicit operator config. */
+        /* Prometheus scrape endpoint. It reports tool names and call
+         * counts, so it takes the same bearer token as the MCP paths
+         * whenever one is configured (Prometheus: `authorization:
+         * credentials_file`). Only /healthz stays open. */
+        if (!auth_ok(c)) return send_unauthorized(c);
         PGconn *pc = db_open(g_cfg);
         if (!pc) {
             return send_text(c, MHD_HTTP_SERVICE_UNAVAILABLE,
@@ -112,14 +142,7 @@ static MHD_RESULT_TYPE handle(void *cls,
         return send_text(c, MHD_HTTP_NOT_FOUND, "not found\n");
     }
 
-    if (!auth_ok(c)) {
-        struct MHD_Response *r = MHD_create_response_from_buffer(
-            13, (void*)"unauthorized\n", MHD_RESPMEM_PERSISTENT);
-        MHD_add_response_header(r, "WWW-Authenticate", "Bearer");
-        MHD_RESULT_TYPE rc = MHD_queue_response(c, MHD_HTTP_UNAUTHORIZED, r);
-        MHD_destroy_response(r);
-        return rc;
-    }
+    if (!auth_ok(c)) return send_unauthorized(c);
 
     req_state *st = (req_state *)*con_cls;
     if (!st) {
@@ -197,11 +220,81 @@ static char *read_file(const char *path)
     return buf;
 }
 
+/* Resolve the configured bind host into a socket address. Without this
+ * libmicrohttpd binds every interface, whatever --host says. "*" asks for
+ * every IPv4 interface explicitly. Returns false (with a logged reason)
+ * when the host does not resolve. */
+static bool resolve_bind(const char *host, int port,
+                         struct sockaddr_storage *out, bool *is_v6)
+{
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+
+    if (!host || !*host || strcmp(host, "*") == 0) host = "0.0.0.0";
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags    = AI_PASSIVE;
+    snprintf(portbuf, sizeof portbuf, "%d", port);
+
+    int rc = getaddrinfo(host, portbuf, &hints, &res);
+    if (rc != 0 || !res) {
+        LOG_ERROR("cannot resolve bind host '%s': %s", host, gai_strerror(rc));
+        if (res) freeaddrinfo(res);
+        return false;
+    }
+    /* Prefer an IPv4 result when a name resolves to both families, so
+     * "localhost" keeps meaning 127.0.0.1 as the documentation says. */
+    const struct addrinfo *pick = res;
+    for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET) { pick = ai; break; }
+    }
+    if (pick->ai_family != AF_INET && pick->ai_family != AF_INET6) {
+        LOG_ERROR("bind host '%s' is neither IPv4 nor IPv6", host);
+        freeaddrinfo(res);
+        return false;
+    }
+    memset(out, 0, sizeof *out);
+    memcpy(out, pick->ai_addr, pick->ai_addrlen);
+    *is_v6 = (pick->ai_family == AF_INET6);
+    freeaddrinfo(res);
+    return true;
+}
+
+static bool addr_is_loopback(const struct sockaddr_storage *ss)
+{
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)ss;
+        return (ntohl(a->sin_addr.s_addr) >> 24) == 127;
+    }
+    if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)ss;
+        return IN6_IS_ADDR_LOOPBACK(&a->sin6_addr);
+    }
+    return false;
+}
+
 struct MHD_Daemon *http_start(const mc2dbd_config *cfg)
 {
     g_cfg = cfg;
     unsigned int flags = MHD_USE_INTERNAL_POLLING_THREAD;
     if (cfg->tls_enabled) flags |= MHD_USE_TLS;
+
+    struct sockaddr_storage bind_addr;
+    bool bind_v6 = false;
+    if (!resolve_bind(cfg->bind_host, cfg->bind_port, &bind_addr, &bind_v6))
+        return NULL;
+    if (bind_v6) flags |= MHD_USE_IPv6;
+
+    /* An unauthenticated listener is a development convenience for the
+     * loopback interface only. Anywhere else a token is mandatory. */
+    if (!addr_is_loopback(&bind_addr) &&
+        (!cfg->bearer_token || !*cfg->bearer_token)) {
+        LOG_ERROR("refusing to listen on %s without a bearer token: set "
+                  "BEARER_TOKEN (or --bearer-token), or bind 127.0.0.1",
+                  cfg->bind_host);
+        return NULL;
+    }
 
     char *cert = NULL, *key = NULL;
     if (cfg->tls_enabled) {
@@ -223,6 +316,7 @@ struct MHD_Daemon *http_start(const mc2dbd_config *cfg)
         d = MHD_start_daemon(flags, (uint16_t)cfg->bind_port,
                              NULL, NULL, &handle, NULL,
                              MHD_OPTION_NOTIFY_COMPLETED, completed, NULL,
+                             MHD_OPTION_SOCK_ADDR, (struct sockaddr *)&bind_addr,
                              MHD_OPTION_HTTPS_MEM_KEY,  key,
                              MHD_OPTION_HTTPS_MEM_CERT, cert,
                              MHD_OPTION_END);
@@ -230,6 +324,7 @@ struct MHD_Daemon *http_start(const mc2dbd_config *cfg)
         d = MHD_start_daemon(flags, (uint16_t)cfg->bind_port,
                              NULL, NULL, &handle, NULL,
                              MHD_OPTION_NOTIFY_COMPLETED, completed, NULL,
+                             MHD_OPTION_SOCK_ADDR, (struct sockaddr *)&bind_addr,
                              MHD_OPTION_END);
     }
     /* libmicrohttpd copies the cert/key into its own buffers; we can free now. */

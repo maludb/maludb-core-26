@@ -4,8 +4,11 @@
 # maludb_mc2dbd. Lines starting with # are comments. Blank lines are
 # ignored. Other lines are KEY=VALUE; quoting is shell-style.
 
-# Bind address. Default 127.0.0.1. Use a routable address only if you
-# also enable TLS and authentication.
+# Bind address. Default 127.0.0.1; the listener binds this address and
+# no other. To be reachable from other machines set an address of this
+# host (or 0.0.0.0 for all of them) AND a BEARER_TOKEN: without a token
+# the listener refuses to start on anything but loopback. Enable TLS as
+# well, or the token crosses the network in the clear.
 HOST=127.0.0.1
 
 # TCP port. Default 5329 per release-1.0-requirements.md §9.
@@ -17,7 +20,9 @@ PORT=5329
 PG_CONNINFO="host=/var/run/postgresql user=maludb_mc2dbd dbname=maludb"
 
 # Bearer token. If unset and MALUDB_MC2DBD_TOKEN is also unset, the
-# listener accepts unauthenticated requests (development only).
+# listener accepts unauthenticated requests (development only, and only
+# on a loopback HOST). When set it is required for the MCP paths and for
+# /metrics; /healthz stays open.
 # BEARER_TOKEN=replace-with-a-long-random-secret
 
 # TLS. Default off — production deployments either enable here or run
