@@ -951,6 +951,38 @@ curl -fsS -X POST http://127.0.0.1:5329/ \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"maludb.health","arguments":{}}}'
 ```
 
+Call as a principal (maludb_core 0.106.0 — see `docs/principal-scoping.md`).
+The listener holds one tenant login; three request headers say who is
+asking within it, and the listener `SET LOCAL`s
+`maludb_core.principal_ref` / `principal_scopes` / `principal_readonly` inside
+the request transaction so the engine's row policies apply to everything
+the tool runs:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:5329/ \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <token>' \
+  -H 'X-MaluDB-User: ops-console' \
+  -H 'X-MaluDB-Principal: agent:44' \
+  -H 'X-MaluDB-Scopes: ["agent:44","dept:3"]' \
+  -H 'X-MaluDB-Readonly: true' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"maludb.context.read","arguments":{"session_id":1}}}'
+```
+
+- `X-MaluDB-Principal` is the `principal_ref` registered with
+  `maludb_principal_upsert` (`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,119}$`).
+- `X-MaluDB-Scopes` (optional) is a JSON array of strings, or `a,b,c`; it can
+  only narrow the principal's stored grants.
+- `X-MaluDB-Readonly` (optional) refuses every scoped write.
+- Without `X-MaluDB-Principal` the call runs unrestricted, as before. With
+  `REQUIRE_PRINCIPAL=1` in `/etc/maludb/maludb-mc2dbd.conf` (or
+  `--require-principal`) a bare `tools/call` / `tools/list` is refused with
+  JSON-RPC error `-32001 principal required`. A malformed header is refused
+  with `-32602` before any SQL. An unknown or disabled principal is served by
+  the engine with an empty scope set (nothing readable).
+- The tool's `context` carries `principal_ref`, `principal_scopes` and
+  `readonly` beside `request_user`.
+
 ### 13.1 Seeded Tools
 
 The `maludb.r10` server profile currently advertises 17 tools:
@@ -1163,6 +1195,13 @@ Authorization: Bearer <token>
 
 The binary accepts `--bearer-token`, `BEARER_TOKEN`, or the legacy
 `MALUDB_MC2DBD_TOKEN` environment variable.
+
+The bearer token identifies the *service* in front of the listener, not
+the agent or person it is acting for. Have that service name the principal
+on every call (`X-MaluDB-Principal`, §14) and, once every caller does,
+set `REQUIRE_PRINCIPAL=1` so an unscoped call cannot slip through. The
+headers can only narrow what the tenant login may do; whoever holds the
+token can still name any principal, so keep the token with the service.
 
 ## 17. Monitoring
 

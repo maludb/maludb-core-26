@@ -27,6 +27,7 @@ void dispatch_external_exec(PGconn *conn,
                             json_t *tool_meta,
                             json_t *arguments,
                             const char *request_user,
+                            const mc2dbd_principal *principal,
                             mc2dbd_tool_result *out);
 
 #endif /* MC2DBD_EXEC_H */

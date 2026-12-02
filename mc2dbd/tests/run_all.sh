@@ -45,17 +45,22 @@ SERVER_NAME="r107.test.$$"
 cleanup_seed() {
     "$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -v ON_ERROR_STOP=0 >/dev/null 2>&1 <<EOF || true
 SET search_path TO maludb_core, public;
--- 1. Throwaway server profile ('r107.test.\$\$') and everything under it.
+-- 1. Throwaway server profile ('r107.test.\$\$') and everything under it
+-- — plus any 'r107.test.%' sibling a previous run left behind when its
+-- seed aborted (a stale one doubles the tools/list expectations).
 DELETE FROM malu\$mc2db_invocation
  WHERE tool_id IN (SELECT tool_id FROM malu\$mc2db_tool t
                    JOIN malu\$mc2db_server s USING (server_id)
-                   WHERE s.server_name = '${SERVER_NAME}');
+                   WHERE s.server_name LIKE 'r107.test.%');
 DELETE FROM malu\$mc2db_tool t
  USING  malu\$mc2db_server s
- WHERE  t.server_id = s.server_id AND s.server_name = '${SERVER_NAME}';
-DELETE FROM malu\$mc2db_server WHERE server_name = '${SERVER_NAME}';
+ WHERE  t.server_id = s.server_id AND s.server_name LIKE 'r107.test.%';
+DELETE FROM malu\$mc2db_server WHERE server_name LIKE 'r107.test.%';
 DROP FUNCTION IF EXISTS app_r107_echo(jsonb, jsonb);
 DROP SCHEMA   IF EXISTS app_r107 CASCADE;
+-- Principal-binding test principal (scope grants cascade).
+DELETE FROM malu\$principal
+ WHERE owner_schema = 'maludb_core' AND principal_ref = 'agent:r107';
 -- 2. R1.1-1 tests 11f/11g register tools under the seeded 'maludb.r10'
 -- server profile (not the throwaway one above) for parity with the
 -- real-listener tool surface — they need to be deleted by name.
@@ -72,6 +77,8 @@ EOF
 }
 
 echo "→ seeding test tools under server '${SERVER_NAME}'"
+cleanup_seed          # sweep what an aborted earlier run may have left
+trap cleanup_seed EXIT   # armed before the seed so a failed seed is swept too
 "$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -v ON_ERROR_STOP=1 <<EOF
 SET search_path TO maludb_core, public;
 
@@ -94,6 +101,29 @@ BEGIN
 END;
 \$body\$;
 
+-- Principal binding (maludb_core 0.106.0): a tool that reports what the
+-- engine thinks the session is, beside what the listener put in context.
+-- The listener's search_path makes maludb_core the "tenant" schema, so
+-- the test principal is registered under owner_schema = maludb_core.
+CREATE OR REPLACE FUNCTION app_r107.whoami(args jsonb, context jsonb)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS \$body\$
+BEGIN
+    CALL mc2db.put_object(jsonb_build_object(
+        'content', jsonb_build_array(
+            jsonb_build_object('type','text',
+                'text', 'whoami:' || COALESCE(maludb_core.current_principal_ref(), '(unbound)'))),
+        'structuredContent', jsonb_build_object(
+            'principal_ref',  maludb_core.current_principal_ref(),
+            'read_scopes',    to_jsonb(maludb_core.principal_scopes('read')),
+            'write_scopes',   to_jsonb(maludb_core.principal_scopes('write')),
+            'ctx',            context),
+        'isError', false));
+END;
+\$body\$;
+
 SELECT mc2db.create_server('${SERVER_NAME}', 'R1.0-7 test server') AS server_id;
 
 SELECT mc2db.register_tool(
@@ -102,6 +132,26 @@ SELECT mc2db.register_tool(
     description => 'echo args.msg back through put_object',
     implementation_type => 'sql_function',
     impl_metadata => jsonb_build_object('function_signature','app_r107.echo(jsonb, jsonb)'));
+
+SELECT mc2db.register_tool(
+    server_name => '${SERVER_NAME}',
+    tool_name   => 'r107.whoami',
+    description => 'report the bound principal and its scopes',
+    implementation_type => 'sql_function',
+    impl_metadata => jsonb_build_object('function_signature','app_r107.whoami(jsonb, jsonb)'));
+
+-- The tenant facades (maludb_principal_upsert) refuse the maludb_core
+-- system schema, so the test rows go in directly (unbound session,
+-- so the admin guard trigger lets them through).
+DELETE FROM malu\$principal
+ WHERE owner_schema = 'maludb_core' AND principal_ref = 'agent:r107';
+INSERT INTO malu\$principal (owner_schema, principal_ref, principal_kind, display_name, home_scope)
+VALUES ('maludb_core', 'agent:r107', 'agent', 'principal-binding test agent', 'agent:r107');
+INSERT INTO malu\$principal_scope (owner_schema, principal_id, scope, access_level)
+SELECT 'maludb_core', principal_id, s.scope, s.level
+  FROM malu\$principal p,
+       (VALUES ('dept:r107','read'), ('team:r107','write')) AS s(scope, level)
+ WHERE p.owner_schema = 'maludb_core' AND p.principal_ref = 'agent:r107';
 
 SELECT mc2db.register_tool(
     server_name => '${SERVER_NAME}',
@@ -119,8 +169,6 @@ SELECT mc2db.register_tool(
         'remote_server_name','docs','remote_tool_name','search',
         'transport_type','http','endpoint_url','http://127.0.0.1:6000'));
 EOF
-
-trap cleanup_seed EXIT
 
 # ---------------------------------------------------------------------
 # Start the daemon
@@ -233,10 +281,10 @@ fi
 
 # 3. tools/list — all three exemplar tools appear, with _meta.implementation_type
 RESP="$(post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" || RESP=""
-EXPECTED='r107.echo r107.exec_demo r107.proxy_demo'
+EXPECTED='r107.echo r107.exec_demo r107.proxy_demo r107.whoami'
 GOT="$(echo "$RESP" | jq -r '.result.tools[] | .name' | grep '^r107\.' | tr '\n' ' ' | xargs echo)"
 if [ "$EXPECTED" = "$GOT" ]; then
-    ok "tools/list returns all three exemplar tools (sql_function, external_exec, mcp_proxy)"
+    ok "tools/list returns all four exemplar tools (sql_function x2, external_exec, mcp_proxy)"
 else
     ko "tools/list wrong; expected '$EXPECTED', got '$GOT'"
 fi
@@ -764,6 +812,234 @@ if [ "$EXEC_OK" -ge 1 ]; then
 else
     ko "audit missing external_exec success row: ${EXEC_OK}"
 fi
+
+# ---------------------------------------------------------------------
+# 13. Principal binding (maludb_core 0.106.0). The listener reads
+# X-MaluDB-Principal / X-MaluDB-Scopes / X-MaluDB-Readonly, validates
+# them before any SQL, and SET LOCALs the three engine settings inside
+# the request transaction. r107.whoami reports what the engine sees
+# (current_principal_ref / principal_scopes) beside the tool context.
+# ---------------------------------------------------------------------
+# post_p: like post, plus whatever extra -H arguments follow the body.
+post_p() {
+    local body="$1"; shift
+    curl -fsS -X POST "$URL" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer ${TOKEN}" \
+        -H "X-MaluDB-User: r107-tester" \
+        "$@" \
+        -d "$body"
+}
+WHOAMI='{"jsonrpc":"2.0","id":70,"method":"tools/call","params":{"name":"r107.whoami","arguments":{}}}'
+AUDIT_SQL="SELECT count(*) FROM maludb_core.malu\$mc2db_invocation WHERE tool_name = 'r107.whoami';"
+audit_count() { "$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A -c "$AUDIT_SQL"; }
+
+# 13a. no principal header → unbound, exactly as before 0.106.0
+RESP="$(post_p "$WHOAMI")" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and .result.structuredContent.principal_ref == null
+                       and .result.structuredContent.read_scopes == null
+                       and .result.structuredContent.ctx.principal_ref == null
+                       and .result.structuredContent.ctx.principal_scopes == null
+                       and .result.structuredContent.ctx.readonly == false
+                       and .result.structuredContent.ctx.request_user == "r107-tester"' >/dev/null; then
+    ok "principal: no header → unbound session, context carries nulls + readonly=false"
+else
+    ko "principal: unbound call wrong: $RESP"
+fi
+
+# 13b. X-MaluDB-Principal alone → engine sees the principal + its grants
+RESP="$(post_p "$WHOAMI" -H 'X-MaluDB-Principal: agent:r107')" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and .result.structuredContent.principal_ref == "agent:r107"
+                       and (.result.structuredContent.read_scopes  | sort) == ["agent:r107","dept:r107","team:r107"]
+                       and (.result.structuredContent.write_scopes | sort) == ["agent:r107","team:r107"]
+                       and .result.structuredContent.ctx.principal_ref == "agent:r107"
+                       and .result.structuredContent.ctx.principal_scopes == null
+                       and .result.structuredContent.ctx.readonly == false
+                       and (.result.content[0].text == "whoami:agent:r107")' >/dev/null; then
+    ok "principal: X-MaluDB-Principal binds the session (current_principal_ref + principal_scopes)"
+else
+    ko "principal: bound call wrong: $RESP"
+fi
+
+# 13c. X-MaluDB-Scopes (JSON array) narrows, never widens
+RESP="$(post_p "$WHOAMI" -H 'X-MaluDB-Principal: agent:r107' \
+                         -H 'X-MaluDB-Scopes: ["dept:r107","other:zzz"]')" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and .result.structuredContent.read_scopes == ["dept:r107"]
+                       and .result.structuredContent.write_scopes == []
+                       and .result.structuredContent.ctx.principal_scopes == ["dept:r107","other:zzz"]' >/dev/null; then
+    ok "principal: X-MaluDB-Scopes JSON array narrows the grants (ungranted scope ignored)"
+else
+    ko "principal: scope narrowing wrong: $RESP"
+fi
+
+# 13d. X-MaluDB-Scopes as a comma-separated list (python API parity)
+RESP="$(post_p "$WHOAMI" -H 'X-MaluDB-Principal: agent:r107' \
+                         -H 'X-MaluDB-Scopes: team:r107, agent:r107')" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and (.result.structuredContent.read_scopes | sort) == ["agent:r107","team:r107"]
+                       and .result.structuredContent.ctx.principal_scopes == ["team:r107","agent:r107"]' >/dev/null; then
+    ok "principal: X-MaluDB-Scopes comma list accepted"
+else
+    ko "principal: comma scopes wrong: $RESP"
+fi
+
+# 13e. X-MaluDB-Readonly refuses every scoped write (write scopes empty)
+RESP="$(post_p "$WHOAMI" -H 'X-MaluDB-Principal: agent:r107' \
+                         -H 'X-MaluDB-Readonly: true')" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and (.result.structuredContent.read_scopes | length) == 3
+                       and .result.structuredContent.write_scopes == []
+                       and .result.structuredContent.ctx.readonly == true' >/dev/null; then
+    ok "principal: X-MaluDB-Readonly → principal_scopes(write) is empty, context.readonly=true"
+else
+    ko "principal: readonly wrong: $RESP"
+fi
+
+# 13f. unknown principal: not the listener's problem — the engine
+# answers with an empty scope set (nothing readable), no refusal.
+RESP="$(post_p "$WHOAMI" -H 'X-MaluDB-Principal: agent:nobody-r107')" || RESP=""
+if echo "$RESP" | jq -e '.result.isError == false
+                       and .result.structuredContent.principal_ref == "agent:nobody-r107"
+                       and .result.structuredContent.read_scopes == []' >/dev/null; then
+    ok "principal: unknown principal is served with an empty scope set (engine decides)"
+else
+    ko "principal: unknown principal wrong: $RESP"
+fi
+
+# 13g. malformed headers → JSON-RPC -32602 before any SQL (no audit row)
+BEFORE="$(audit_count)"
+bad=0
+check_invalid() {   # $1 = label, rest = curl -H args
+    local label="$1"; shift
+    local r
+    r="$(post_p "$WHOAMI" "$@" || true)"
+    if echo "$r" | jq -e '.error.code == -32602 and .result == null' >/dev/null; then :;
+    else ko "principal: $label not refused with -32602: $r"; bad=1; fi
+}
+check_invalid "ref with leading colon"       -H 'X-MaluDB-Principal: :bad'
+check_invalid "ref with space"               -H 'X-MaluDB-Principal: agent 44'
+check_invalid "ref too long"                 -H "X-MaluDB-Principal: a$(printf 'x%.0s' $(seq 1 120))"
+check_invalid "scopes not JSON"              -H 'X-MaluDB-Principal: agent:r107' -H 'X-MaluDB-Scopes: [not json'
+check_invalid "scopes array of non-strings"  -H 'X-MaluDB-Principal: agent:r107' -H 'X-MaluDB-Scopes: [1,2]'
+check_invalid "scopes JSON object"           -H 'X-MaluDB-Principal: agent:r107' -H 'X-MaluDB-Scopes: {"a":1}'
+check_invalid "scope with quote"             -H 'X-MaluDB-Principal: agent:r107' -H "X-MaluDB-Scopes: dept:1,o'clock"
+check_invalid "readonly garbage"             -H 'X-MaluDB-Principal: agent:r107' -H 'X-MaluDB-Readonly: maybe'
+check_invalid "scopes without principal"     -H 'X-MaluDB-Scopes: ["dept:r107"]'
+check_invalid "readonly without principal"   -H 'X-MaluDB-Readonly: true'
+AFTER="$(audit_count)"
+if [ "$bad" -eq 0 ] && [ "$BEFORE" = "$AFTER" ]; then
+    ok "principal: 10 malformed header shapes refused with -32602, no audit row written"
+elif [ "$bad" -eq 0 ]; then
+    ko "principal: malformed headers refused but audit rows grew ${BEFORE} → ${AFTER}"
+fi
+
+# 13h. tools/list honours the same headers (bound list works; malformed refused)
+RESP="$(post_p '{"jsonrpc":"2.0","id":71,"method":"tools/list"}' \
+               -H 'X-MaluDB-Principal: agent:r107' -H 'X-MaluDB-Readonly: 1')" || RESP=""
+if echo "$RESP" | jq -e '.result.tools[] | select(.name=="r107.whoami")' >/dev/null; then
+    ok "principal: tools/list with principal headers lists tools"
+else
+    ko "principal: bound tools/list wrong: $RESP"
+fi
+RESP="$(post_p '{"jsonrpc":"2.0","id":72,"method":"tools/list"}' \
+               -H 'X-MaluDB-Principal: not valid' || true)"
+if echo "$RESP" | jq -e '.error.code == -32602' >/dev/null; then
+    ok "principal: tools/list with a malformed principal refused with -32602"
+else
+    ko "principal: malformed tools/list wrong: $RESP"
+fi
+
+# 13i. audit row carries the principal when the extension has the
+# columns (not in 0.106.0 — the listener writes them as soon as they
+# exist; until then request_user is still recorded).
+HAS_COLS="$("$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A <<'EOF'
+SELECT count(*) FROM pg_attribute
+ WHERE attrelid = 'maludb_core.malu$mc2db_invocation'::regclass
+   AND attname IN ('principal_ref','principal_scopes','principal_readonly')
+   AND NOT attisdropped;
+EOF
+)"
+if [ "$HAS_COLS" = "3" ]; then
+    PR_ROWS="$("$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A <<'EOF'
+SELECT count(*) FROM maludb_core.malu$mc2db_invocation
+ WHERE tool_name = 'r107.whoami' AND principal_ref = 'agent:r107'
+   AND request_user = 'r107-tester'
+   AND principal_scopes @> '["dept:r107"]'::jsonb;
+EOF
+)"
+    if [ "$PR_ROWS" -ge 1 ]; then
+        ok "principal: audit rows carry principal_ref + principal_scopes beside request_user"
+    else
+        ko "principal: audit rows missing principal columns content: ${PR_ROWS}"
+    fi
+else
+    WHO_ROWS="$("$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A <<'EOF'
+SELECT count(*) FROM maludb_core.malu$mc2db_invocation
+ WHERE tool_name = 'r107.whoami' AND request_user = 'r107-tester' AND success;
+EOF
+)"
+    if [ "$WHO_ROWS" -ge 5 ]; then
+        ok "principal: audit rows written (extension has no principal columns yet — principal not recorded; SKIP column check)"
+    else
+        ko "principal: expected >=5 r107.whoami audit rows, got ${WHO_ROWS}"
+    fi
+fi
+
+# 13j. REQUIRE_PRINCIPAL=1: a second daemon that refuses bare calls.
+PORT2=$((PORT + 1))
+LOG2="$(mktemp -t mc2dbd-test-rp-XXXXXX.log)"
+REQUIRE_PRINCIPAL=1 "$BIN" --foreground --host "$HOST" --port "$PORT2" \
+       --pg-conninfo "host=/var/run/postgresql user=${PGUSER} dbname=${PGDATABASE}" \
+       --bearer-token "$TOKEN" \
+       >"$LOG2" 2>&1 &
+DAEMON2_PID=$!
+trap 'kill -TERM "$DAEMON2_PID" 2>/dev/null || true; kill -TERM "$DAEMON_PID" 2>/dev/null || true; wait "$DAEMON_PID" 2>/dev/null || true; cleanup_seed' EXIT
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS "http://${HOST}:${PORT2}/healthz" >/dev/null 2>&1; then break; fi
+    sleep 0.5
+done
+URL2="http://${HOST}:${PORT2}/"
+post2() {
+    local body="$1"; shift
+    curl -fsS -X POST "$URL2" -H "Content-Type: application/json" \
+        -H "Authorization: Bearer ${TOKEN}" "$@" -d "$body"
+}
+RESP="$(post2 "$WHOAMI" || true)"
+if echo "$RESP" | jq -e '.error.code == -32001 and (.error.message | test("principal required"))' >/dev/null; then
+    ok "require-principal: bare tools/call refused with -32001 principal required"
+else
+    ko "require-principal: bare tools/call wrong: $RESP"
+fi
+RESP="$(post2 '{"jsonrpc":"2.0","id":73,"method":"tools/list"}' || true)"
+if echo "$RESP" | jq -e '.error.code == -32001' >/dev/null; then
+    ok "require-principal: bare tools/list refused with -32001"
+else
+    ko "require-principal: bare tools/list wrong: $RESP"
+fi
+RESP="$(post2 '{"jsonrpc":"2.0","id":74,"method":"initialize"}' || true)"
+if echo "$RESP" | jq -e '.result.serverInfo.name == "maludb_mc2dbd"' >/dev/null; then
+    ok "require-principal: initialize still answers (handshake needs no principal)"
+else
+    ko "require-principal: initialize wrong: $RESP"
+fi
+RESP="$(post2 "$WHOAMI" -H 'X-MaluDB-Principal: agent:r107' || true)"
+if echo "$RESP" | jq -e '.result.isError == false
+                       and .result.structuredContent.principal_ref == "agent:r107"' >/dev/null; then
+    ok "require-principal: call with X-MaluDB-Principal served"
+else
+    ko "require-principal: bound call wrong: $RESP"
+fi
+if grep -q 'principal binding: required' "$LOG2"; then
+    ok "require-principal: daemon logs the policy at startup"
+else
+    ko "require-principal: startup log missing policy line: $(head -3 "$LOG2" | tr '\n' '|')"
+fi
+kill -TERM "$DAEMON2_PID" 2>/dev/null || true
+wait "$DAEMON2_PID" 2>/dev/null || true
+rm -f "$LOG2"
 
 echo
 if [ "$FAIL" -eq 0 ]; then

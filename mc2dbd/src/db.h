@@ -4,6 +4,7 @@
 #define MC2DBD_DB_H
 
 #include "common.h"
+#include "principal.h"
 #include <libpq-fe.h>
 
 /* Acquire / release a PG connection. R1.0 opens one per request — small
@@ -28,13 +29,25 @@ bool    db_begin_request(PGconn *conn, const char *call_id_uuid,
                          const char *tool_name, char *err_buf, size_t errsz);
 json_t *db_end_request(PGconn *conn, char *err_buf, size_t errsz);
 
-/* Write one row to malu$mc2db_invocation. */
+/* Bind the current transaction to a principal (maludb_core 0.106.0):
+ * SET LOCAL maludb_core.principal_ref / principal_scopes /
+ * principal_readonly through parameterised set_config(..., true)
+ * calls. MUST be called inside BEGIN ... COMMIT; the settings die with
+ * the transaction. A no-op when p->ref is NULL (unbound). */
+bool    db_bind_principal(PGconn *conn, const mc2dbd_principal *p,
+                          char *err_buf, size_t errsz);
+
+/* Write one row to malu$mc2db_invocation. The principal (may be NULL
+ * or unbound) is recorded beside request_user when the audit table
+ * carries the principal_ref / principal_scopes / principal_readonly
+ * columns; on an extension without them the row is written without. */
 bool    db_audit_write(PGconn *conn,
                        const char *call_id_uuid,
                        int64_t tool_id_or_zero,
                        const char *tool_name,
                        const char *implementation_type,
                        const char *request_user,
+                       const mc2dbd_principal *principal,
                        bool success,
                        const char *error_code,
                        const char *error_message,

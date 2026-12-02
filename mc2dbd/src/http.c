@@ -185,8 +185,20 @@ static MHD_RESULT_TYPE handle(void *cls,
     } else {
         const char *user_hdr = MHD_lookup_connection_value(c, MHD_HEADER_KIND,
                                                            "X-MaluDB-User");
-        resp_body = mcp_handle_request(conn, st->body, st->len,
-                                       user_hdr ? user_hdr : "anonymous");
+        /* Who is asking (0.106.0). The values are handed to the MCP
+         * layer raw; it validates them before any SQL runs and binds
+         * them inside the request transaction. */
+        mc2dbd_request_ctx rq = {
+            .request_user      = user_hdr ? user_hdr : "anonymous",
+            .hdr_principal     = MHD_lookup_connection_value(c, MHD_HEADER_KIND,
+                                                             "X-MaluDB-Principal"),
+            .hdr_scopes        = MHD_lookup_connection_value(c, MHD_HEADER_KIND,
+                                                             "X-MaluDB-Scopes"),
+            .hdr_readonly      = MHD_lookup_connection_value(c, MHD_HEADER_KIND,
+                                                             "X-MaluDB-Readonly"),
+            .require_principal = g_cfg->require_principal,
+        };
+        resp_body = mcp_handle_request(conn, st->body, st->len, &rq);
         db_close(conn);
     }
     MHD_RESULT_TYPE rc = send_json(c, MHD_HTTP_OK,

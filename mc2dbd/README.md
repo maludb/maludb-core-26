@@ -72,8 +72,51 @@ default.
 
 If `BEARER_TOKEN` (or env `MALUDB_MC2DBD_TOKEN`) is set, every request
 must carry `Authorization: Bearer <token>`. If unset, the listener
-accepts unauthenticated requests — development only. Per-account auth
-(per `release-1.0-requirements.md §10`) is deferred to **R1.1-7**.
+accepts unauthenticated requests — development only. Per-account
+tokens (per `release-1.0-requirements.md §10`) are still deferred to
+**R1.1-7**; the *principal* half of R1.1-7 is in (next section).
+
+## Principal binding (maludb_core 0.106.0)
+
+The listener holds one tenant login. Who is asking *within* that tenant
+is named per request with the same three headers the python API reads:
+
+```
+X-MaluDB-Principal: agent:44
+X-MaluDB-Scopes:    ["agent:44","dept:3"]     # optional; JSON array or a,b,c
+X-MaluDB-Readonly:  true                      # optional
+```
+
+On `tools/call` (and `tools/list`) the listener validates them before
+any SQL, then — inside the request transaction, between `BEGIN` and
+`mc2db._begin_request` — runs parameterised
+`set_config('maludb_core.principal_ref' | 'principal_scopes' |
+'principal_readonly', $n, true)` calls. The engine's row policies,
+triggers and search paths then enforce that principal's grants for
+every statement the tool runs. The headers can only narrow what the
+tenant login may do: an unknown or disabled principal reads nothing
+(the engine's answer, not the listener's), and the scope list is
+intersected with the stored grants.
+
+- No `X-MaluDB-Principal` → unrestricted, exactly as before, unless the
+  daemon runs with `--require-principal` / `REQUIRE_PRINCIPAL=1`, which
+  refuses a bare `tools/call` or `tools/list` with JSON-RPC error
+  `-32001 principal required` (`initialize` and `ping` still answer).
+- A malformed header (ref not matching
+  `^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,119}$`, scopes that are not a JSON
+  array of strings / comma list of scope names, a readonly value that is
+  not true/false, scopes or readonly without a principal) → `-32602
+  invalid params`, before any SQL and without an audit row.
+- The tool `context` jsonb carries `principal_ref`, `principal_scopes`
+  (the narrowing list or `null`) and `readonly` beside `request_user`
+  and `call_id`; `external_exec` children get the same keys in their
+  stdin envelope's `context` (as data — a child that opens its own PG
+  connection must bind the principal itself).
+- The audit row gets `principal_ref` / `principal_scopes` /
+  `principal_readonly` beside `request_user` as soon as
+  `malu$mc2db_invocation` has those columns (not yet in 0.106.0; the
+  listener detects them per request and warns in its log when a bound
+  call could not be recorded).
 
 ## Tests
 
@@ -92,7 +135,13 @@ reachable by the user running the tests. The harness:
 4. Exercises `initialize`, `tools/list`, `tools/call` happy path
    (`sql_function`), `tools/call` deferred-type rejection, and protocol
    errors via `curl`/`jq`,
-5. Tears the listener down and removes the temporary tools.
+5. Seeds a principal `agent:r107` (read `dept:r107`, write `team:r107`)
+   and a `r107.whoami` tool that reports
+   `maludb_core.current_principal_ref()` / `principal_scopes()`, then
+   checks binding, narrowing, readonly, an unknown principal, ten
+   malformed-header shapes (`-32602`, no audit row), and a second
+   daemon started with `REQUIRE_PRINCIPAL=1` (`-32001` on a bare call),
+6. Tears the listener down and removes the temporary tools.
 
 Each step prints `PASS` or `FAIL`. The script exits non-zero on any
 failure.
@@ -106,7 +155,8 @@ failure.
 | `src/http.c` `src/http.h`        | libmicrohttpd glue, body buffering, auth |
 | `src/mcp.c` `src/mcp.h`          | initialize / tools/list / tools/call |
 | `src/dispatch.c` `src/dispatch.h`| polymorphic dispatcher (sql_function only in R1.0) |
-| `src/db.c` `src/db.h`            | libpq wrappers, active-context, audit |
+| `src/db.c` `src/db.h`            | libpq wrappers, active-context, principal SET LOCAL, audit |
+| `src/principal.c` `src/principal.h` | X-MaluDB-Principal / Scopes / Readonly parsing + validation |
 | `src/common.h`                   | shared types and constants |
 | `etc/maludb-mc2dbd.conf.example` | systemd EnvironmentFile template |
 | `systemd/maludb-mc2dbd.service`  | systemd unit |
