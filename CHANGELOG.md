@@ -7,6 +7,65 @@ versions correspond to the extension migration chain
 
 ## Unreleased
 
+### Security — listener and C extension hardening (no schema change)
+
+Found by an external code review (2026-12-02) and confirmed against the
+code. Extension `default_version` stays 0.106.0: the fixes are in the
+shared library and the listener binary, so a package upgrade and a
+PostgreSQL restart (or reconnect) is all an installation needs.
+
+**Listener (`maludb_mc2dbd` 0.1.1)**
+
+- **`--host` / `HOST` is honoured.** The listener passed no address to
+  libmicrohttpd and so bound every interface while logging
+  `listening on 127.0.0.1`. It now binds the configured address only.
+  **Behaviour change:** an installation that relied on reaching the
+  listener from another machine with `HOST=127.0.0.1` must set `HOST` to
+  a routable address (or `0.0.0.0`).
+- **A non-loopback bind without a bearer token is refused at start-up**,
+  as is a host that does not resolve.
+- **`/metrics` takes the bearer token** whenever one is configured
+  (**behaviour change** for scrapers); `/healthz` stays open. The token
+  comparison no longer stops at the first differing byte.
+- **`argv_template` substitution is a single pass.** An argument whose
+  value contained its own placeholder (`{"a":"x {{a}}"}`) made the
+  listener loop until it ran out of memory; a value naming another key
+  (`{"a":"{{b}}"}`) was expanded a second time. Values are now copied
+  literally.
+- **`run_as_user` fails closed.** When the listener runs as root, an
+  unknown user, or a failure to drop groups or the uid, ends the child
+  with exit 126 instead of running the tool as root; the supplementary
+  group list is dropped with `initgroups`.
+- **Upstream HTTP (`mcp_proxy`, `http_endpoint`):** only `http` and
+  `https` URLs are fetched, and `max_output_bytes` (16 MiB when a tool
+  sets none) stops the transfer instead of being checked after the whole
+  body was buffered.
+
+**Extension (`maludb_core.so`)**
+
+- **`maludb_ann_search_c`:** the graph is a `bytea` argument and its
+  header and edges were trusted. Negative or oversized counts are now
+  rejected with overflow-safe arithmetic, edges that do not name a node
+  are skipped (they used to index outside the visited bitmap and the
+  embeddings: an out-of-bounds write and read), and the caller's limit
+  is clamped to the size of the graph.
+- **NULL arguments** to `maludb_ann_search_c` and `exact_vector_search_c`
+  (neither is `STRICT`) raise an error instead of crashing the backend.
+- **`jwt_verify`:** the signing key was copied into memory that
+  `SPI_finish` released before it was read; it is now copied into the
+  caller's context. `exp` and `nbf` are enforced when the token carries
+  them, and must be numbers. Tokens without `exp` are still accepted.
+- **`topk_vector_deserialize`** rejects a state whose entry count
+  exceeds its capacity (reachable only from parallel aggregation, not
+  from SQL).
+- **`maludb_secret_resolve_external`:** a `file://` secret larger than
+  1 MiB is an error; it used to be returned cut to 64 KiB.
+
+Tests: new `c_hardening` regression test (105/105 `pg_regress`), and
+eight new listener service tests (36/36). CI: the listener service-test
+job is now gating; it used to fail at its first step behind
+`continue-on-error`.
+
 ### Platform — Ubuntu 26.04 / PostgreSQL 18 (maludb-core-26)
 
 **This repository moves to Ubuntu 26.04 LTS (resolute) + PostgreSQL 18

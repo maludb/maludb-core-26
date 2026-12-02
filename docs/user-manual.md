@@ -1169,8 +1169,12 @@ The binary accepts `--bearer-token`, `BEARER_TOKEN`, or the legacy
 The listener exposes Prometheus metrics:
 
 ```bash
-curl -fsS http://127.0.0.1:5329/metrics
+curl -fsS -H "Authorization: Bearer $MALUDB_MC2DBD_TOKEN" http://127.0.0.1:5329/metrics
 ```
+
+`/metrics` takes the listener's bearer token whenever one is configured
+(Prometheus: `authorization: { credentials_file: ... }`). `/healthz` is
+always open.
 
 Metric families:
 
