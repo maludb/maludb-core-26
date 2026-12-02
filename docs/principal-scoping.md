@@ -1,4 +1,4 @@
-# Principals and scopes (0.106.0)
+# Principals and scopes (0.106.0, extended to claims and statements in 0.107.0)
 
 One tenant, many agents and people. Before 0.106.0 the engine isolated tenants
 (`owner_schema`) and nothing inside one: whoever held the tenant's login read
@@ -39,9 +39,12 @@ principal that is set but unknown or disabled gets nothing.
 |---|---|---|
 | `maludb_document`, `maludb_episode`, `maludb_chat_session` (+ messages), `maludb_memory_pool` (+ members, presence) | RESTRICTIVE row policy `principal_scope` | trigger |
 | `maludb_memory`, `maludb_source_package` (views the extension owns; row security does not reach them) | the same predicate in the view | trigger |
+| `maludb_claim`, `maludb_fact` (0.107.0; views the extension owns) | the same predicate in the view, against the row's own `sensitivity` | trigger; `register_claim` / `register_fact` take `p_scope` |
+| `maludb_svpor_statement`, `maludb_svpor_attribute` (0.107.0; `security_invoker` views) | RESTRICTIVE row policy `principal_scope` — a statement is as readable as its source package, or `internal` without one; an attribute is `internal` | trigger; ingest, extraction and graph import stamp the namespace |
+| `text_search`, `execute_retrieval`, `advanced_retrieve` | run as the caller: the base tables are read under the policies | — |
 | `maludb_memory_search`, `maludb_vector_search` | the namespace must be readable, else `insufficient_privilege`; hits whose source is above the ceiling are dropped | — |
 | `maludb_memory_ingest_edge`, `maludb_memory_ingest_extraction`, `maludb_memory_request_extraction` | — | the namespace must be writable |
-| `maludb_note_search` | document scope + source sensitivity | — |
+| `maludb_note_search` | document scope + source sensitivity; from 0.107.0 the edge's own scope too | — |
 | `maludb_semantic_search` | the card of a document / episode / memory / source the session cannot read is left out; an event subject stands for its episode | — |
 | `maludb_principal_*`, skill principal grants | — | refused in any principal-bound session |
 
@@ -63,6 +66,43 @@ else keeps its scope; `maludb_set_scope(kind, id, scope)` moves a `document`,
 `source_package`, `memory`, `episode`, `chat_session` or `pool` deliberately
 (write on both the old and the new scope). The upgrade backfills documents whose
 chunks all live in one namespace.
+
+### A statement lives in the namespace it was asserted into (0.107.0)
+
+`maludb_memory_ingest_edge(..., p_namespace)`, `maludb_memory_ingest_extraction(...,
+p_namespace)` and `maludb_graph_import(namespace, ...)` give every statement and
+attribute they write that namespace as its scope (`default` is stored as no
+scope). Re-asserting an edge that already exists keeps the scope it has — a
+statement written before 0.107.0 adopts the new one — and, from a
+principal-bound session, needs write on that scope, since the row is updated.
+A document's tag edges live in the document's scope; a reindex re-derives in
+it. `maludb_set_scope('claim' | 'fact' | 'statement', id, scope)` moves one
+deliberately (a statement takes its attributes along). `register_claim` and
+`register_fact` take `p_scope`; without it a principal's row lands in its home
+scope, and the tenant's row has none.
+
+Rows written before 0.107.0 keep no scope and read as `default`: a principal
+granted `default` sees them, one without does not. They are not backfilled. A
+host that wants the 0.106.0 document rule applied to its old edges — a statement
+whose chunks all live in one namespace was written there — can run, once:
+
+```sql
+WITH stmt_ns AS (
+    SELECT vc.statement_id, c.owner_schema, min(c.namespace) AS namespace
+      FROM maludb_core."malu$vector_chunk" vc
+      JOIN maludb_core."malu$vector_compartment" c ON c.compartment_id = vc.compartment_id
+     WHERE vc.statement_id IS NOT NULL
+     GROUP BY vc.statement_id, c.owner_schema
+    HAVING count(DISTINCT c.namespace) = 1)
+UPDATE maludb_core."malu$svpor_statement" s SET scope = n.namespace
+  FROM stmt_ns n
+ WHERE s.statement_id = n.statement_id AND s.owner_schema = n.owner_schema
+   AND s.scope IS NULL AND n.namespace <> 'default';
+UPDATE maludb_core."malu$svpor_attribute" a SET scope = s.scope
+  FROM maludb_core."malu$svpor_statement" s
+ WHERE a.target_kind = 'svpor_statement' AND a.target_id = s.statement_id
+   AND a.owner_schema = s.owner_schema AND a.scope IS NULL AND s.scope IS NOT NULL;
+```
 
 ## Forgetting
 
@@ -98,18 +138,23 @@ principal is present as itself; a pool outside its scopes is not there.
 - **Not a defence against the tenant's own login.** A client that connects as the
   tenant role can set the settings itself. They bind callers behind a service
   that sets them per request — the model `maludb_core.current_account_id` uses.
-- **Not per-scope vocabulary.** Subjects, verbs and statements are shared across
-  a tenant, so a bound principal can learn that a *name* exists.
+- **Not per-scope vocabulary.** Subjects and verbs are shared across a tenant,
+  so a bound principal can learn that a *name* exists. Statements, their
+  attributes, claims and facts are scoped since 0.107.0; `malu$relationship_edge`
+  (typed edges between governed objects) and the subject-relationship layer are
+  still tenant-wide.
 - The role-based `maludb_memory_pool_access` table is still not consulted by
   anything; principals use scopes.
 
 ## Upgrading
 
 ```sql
-ALTER EXTENSION maludb_core UPDATE TO '0.106.0';
-SELECT * FROM maludb_core.enable_memory_schema('<tenant>');   -- every tenant: 165 -> 194 objects
+ALTER EXTENSION maludb_core UPDATE TO '0.107.0';
+SELECT * FROM maludb_core.enable_memory_schema('<tenant>');   -- every tenant: 165 -> 194 (0.106.0) -> 198 (0.107.0) objects
 ```
 
-Install the new shared library with the scripts (`make install`). Until
-`enable_memory_schema` is re-run a tenant keeps its 0.105.3 facades, which keep
-working.
+Install the new shared library with the scripts (`make install`; 0.107.0 does
+not change it). Until `enable_memory_schema` is re-run a tenant keeps its
+earlier facades, which keep working — on 0.106.0 facades the statement and
+attribute views already hide what the 0.107.0 policies hide, while
+`maludb_claim` / `maludb_fact` filter only once rebuilt.

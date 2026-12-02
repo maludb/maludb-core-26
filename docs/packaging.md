@@ -34,10 +34,10 @@ Flags:
 Output lands in the parent directory:
 
 ```
-../postgresql-18-maludb-core_0.106.0-1_amd64.deb
-../maludb-mc2dbd_0.106.0-1_amd64.deb
-../maludb_0.106.0-1_amd64.changes
-../maludb_0.106.0-1_amd64.buildinfo
+../postgresql-18-maludb-core_0.107.0-1_amd64.deb
+../maludb-mc2dbd_0.107.0-1_amd64.deb
+../maludb_0.107.0-1_amd64.changes
+../maludb_0.107.0-1_amd64.buildinfo
 ```
 
 The `-dbgsym` debug-symbol packages (.ddeb) are produced too if
@@ -103,7 +103,7 @@ pgvector/pgaudit/partman build.
 sudo -u postgres createdb acc
 sudo -u postgres psql -d acc -c "CREATE EXTENSION maludb_core CASCADE"
 sudo -u postgres psql -d acc -c "SELECT maludb_core.maludb_core_version()"
-# expected: 0.106.0
+# expected: 0.107.0
 ```
 
 Then run a full regression in the source tree against the installed
@@ -111,7 +111,7 @@ extension to confirm nothing slipped:
 
 ```bash
 make installcheck PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
-# expected: All 105 tests passed.
+# expected: All 106 tests passed.
 ```
 
 ## Known issues
