@@ -278,7 +278,10 @@ nsw_search(const AnnGraph *g,
         const int32 *ne = ann_edges(g, c.idx);
         for (int e = 0; e < g->m; e++) {
             int32 nb = ne[e];
-            if (nb < 0) continue;
+            /* Negative is the "no neighbour" filler; anything at or past
+             * n_nodes can only come from a corrupt or hostile blob and
+             * would index outside the visited bitmap and the embeddings. */
+            if (nb < 0 || nb >= g->n_nodes) continue;
             if (bitset_test(visited, nb)) continue;
             bitset_set(visited, nb);
             double d = ann_distance(g->metric, query, ann_emb(g, nb), g->dim);
@@ -559,28 +562,72 @@ ann_decode_blob(bytea *blob, AnnGraph *g)
     g->entry_node   = hdr[5];
     g->edge_dists   = NULL;
 
-    size_t ids_bytes   = (size_t) g->n_nodes * sizeof(int64);
-    size_t edges_bytes = (size_t) g->n_nodes * g->m * sizeof(int32);
-    size_t emb_bytes   = (size_t) g->n_nodes * g->dim * ANN_VEC_F32;
-    if ((size_t) len < ANN_HEADER_BYTES + ids_bytes + edges_bytes + emb_bytes)
-        ereport(ERROR, (errmsg("ann_search: blob truncated")));
+    /* The blob is an argument: anyone who may call the function may hand
+     * it bytes of their own making. Nothing below trusts the header.
+     * Negative counts are rejected outright; the three section sizes are
+     * computed in 64 bits from values already bounded by the blob length
+     * (so they cannot wrap) and must fit the blob. */
+    if (g->n_nodes < 0 || g->dim < 0 || g->m < 0)
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("ann_search: corrupt graph header (n_nodes=%d dim=%d m=%d)",
+                        g->n_nodes, g->dim, g->m)));
+    if (g->metric != ANN_METRIC_COSINE && g->metric != ANN_METRIC_L2 &&
+        g->metric != ANN_METRIC_INNER)
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("ann_search: corrupt graph header (metric=%d)", g->metric)));
+
+    uint64 avail = (uint64) (len - ANN_HEADER_BYTES);
+    uint64 n     = (uint64) g->n_nodes;
+    /* avail < 2^31, so each product below stays far inside 64 bits once
+     * the factors are known to be <= avail. */
+    if (n > avail || (uint64) g->m > avail || (uint64) g->dim > avail)
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("ann_search: blob truncated")));
+    uint64 ids_bytes   = n * sizeof(int64);
+    uint64 edges_bytes = n * (uint64) g->m * sizeof(int32);
+    uint64 emb_bytes   = n * (uint64) g->dim * ANN_VEC_F32;
+    if (ids_bytes > avail || edges_bytes > avail || emb_bytes > avail ||
+        ids_bytes + edges_bytes + emb_bytes > avail)
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("ann_search: blob truncated")));
 
     char *cur     = (char *) p + ANN_HEADER_BYTES;  /* read-only use below */
     g->chunk_ids  = (int64 *) cur; cur += ids_bytes;
     g->edges      = (int32 *) cur; cur += edges_bytes;
     g->embeddings = (float *) cur;
+
+    /* Edge values are not validated here (that would make every search
+     * linear in the size of the graph): nsw_search skips any edge that
+     * does not name a node of this graph. */
 }
 
 PG_FUNCTION_INFO_V1(maludb_ann_search_c);
 Datum
 maludb_ann_search_c(PG_FUNCTION_ARGS)
 {
-    bytea       *blob       = PG_GETARG_BYTEA_PP(0);
-    bytea       *qbytea     = PG_GETARG_BYTEA_PP(1);
-    int32        k          = PG_GETARG_INT32(2);
-    int32        ef_search  = PG_GETARG_INT32(3);
-    text        *metric_arg = PG_ARGISNULL(4) ? NULL : PG_GETARG_TEXT_PP(4);
+    bytea       *blob;
+    bytea       *qbytea;
+    int32        k;
+    int32        ef_search;
+    text        *metric_arg;
     AnnGraph     g;
+
+    /* The function is not STRICT (the metric may be NULL), so the other
+     * arguments have to be checked here: detoasting a NULL datum takes
+     * the whole backend down. */
+    if (PG_ARGISNULL(0) || PG_ARGISNULL(1) || PG_ARGISNULL(2) || PG_ARGISNULL(3))
+        ereport(ERROR,
+                (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+                 errmsg("ann_search: graph, query, limit and ef_search must not be NULL")));
+    blob       = PG_GETARG_BYTEA_PP(0);
+    qbytea     = PG_GETARG_BYTEA_PP(1);
+    k          = PG_GETARG_INT32(2);
+    ef_search  = PG_GETARG_INT32(3);
+    metric_arg = PG_ARGISNULL(4) ? NULL : PG_GETARG_TEXT_PP(4);
 
     ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
     TupleDesc       tupdesc;
@@ -624,6 +671,12 @@ maludb_ann_search_c(PG_FUNCTION_ARGS)
 
     /* Empty graph → return nothing. */
     if (g.n_nodes == 0) return (Datum) 0;
+
+    /* No search can return more than every node; clamp the caller's
+     * numbers so they cannot be turned into oversized allocations. */
+    if (k > g.n_nodes) k = g.n_nodes;
+    if (ef_search > g.n_nodes) ef_search = g.n_nodes;
+    if (ef_search < k) ef_search = k;
 
     /* If caller passed a metric override, parse and use; otherwise the
      * graph's own metric (the one used at build) is the truth. */

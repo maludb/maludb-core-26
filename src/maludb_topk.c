@@ -407,6 +407,15 @@ maludb_topk_vector_deserialize(PG_FUNCTION_ARGS)
     n      = pq_getmsgint(&buf, 4);
     metric = pq_getmsgint(&buf, 4);
     qdim   = pq_getmsgint(&buf, 4);
+    /* The bytes come from topk_vector_serialize in another worker, but
+     * nothing is lost by refusing a state that cannot be one of ours:
+     * the heap below has room for k entries, never more. */
+    if (k < 0 || n < 0 || n > k || qdim < 0 ||
+        (Size) qdim > MaxAllocSize / sizeof(float))
+        ereport(ERROR,
+                (errcode(ERRCODE_DATA_CORRUPTED),
+                 errmsg("topk_vector_deserialize: corrupt state (k=%d n=%d qdim=%d)",
+                        k, n, qdim)));
     state  = state_new(agg_cxt, k, metric);
     state->n    = n;
     state->qdim = qdim;
@@ -422,6 +431,10 @@ maludb_topk_vector_deserialize(PG_FUNCTION_ARGS)
         state->heap[i].distance   = pq_getmsgfloat8(&buf);
         state->heap[i].similarity = pq_getmsgfloat8(&buf);
         slen = pq_getmsgint(&buf, 4);
+        if (slen < 0 || slen > buf.len - buf.cursor)
+            ereport(ERROR,
+                    (errcode(ERRCODE_DATA_CORRUPTED),
+                     errmsg("topk_vector_deserialize: corrupt state (text length %d)", slen)));
         state->heap[i].source_len = slen;
         if (slen > 0) {
             MemoryContext save = MemoryContextSwitchTo(agg_cxt);
