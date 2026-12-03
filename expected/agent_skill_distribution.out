@@ -1,9 +1,9 @@
 \set ECHO none
 enable_a
-194
+198
 (1 row)
 enable_b
-194
+198
 (1 row)
 subject_type|category|curated
 skill|entity|t

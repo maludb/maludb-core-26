@@ -65,6 +65,50 @@ Tests: new `c_hardening` regression test (105/105 `pg_regress`), and
 eight new listener service tests (36/36). CI: the listener service-test
 job is now gating; it used to fail at its first step behind
 `continue-on-error`.
+### MC2DB listener 0.2.0 — principal binding (maludb_core 0.106.0)
+
+**The listener becomes the trust boundary 0.106.0 asks for.** Until now
+`maludb_mc2dbd` checked one shared bearer token and never set the
+0.106.0 session settings, so every tool call ran unrestricted at
+tenant level. It now reads the same three headers as the python API —
+`X-MaluDB-Principal`, `X-MaluDB-Scopes` (a JSON array of strings or a
+comma list; narrows, never widens, the stored grants) and
+`X-MaluDB-Readonly` — on `tools/call` and `tools/list`, validates them
+before any SQL, and inside the request transaction (`BEGIN` …
+`mc2db._begin_request` … `_end_request` … `COMMIT`) runs parameterised
+`set_config('maludb_core.principal_ref' | 'principal_scopes' |
+'principal_readonly', $n, true)` calls, so the engine's row policies and
+triggers scope everything the tool runs. Extension version unchanged.
+
+- **Unchanged by default.** No `X-MaluDB-Principal` → unrestricted, as
+  before. `--require-principal` / `REQUIRE_PRINCIPAL=1` refuses a bare
+  `tools/call` or `tools/list` with JSON-RPC `-32001 principal required`
+  (`initialize` / `ping` still answer). MaluOS sets it once its memory
+  face is the listener's only caller.
+- **Malformed is refused, unknown is served.** A ref outside
+  `^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,119}$`, scopes that are not an array
+  of scope names, a readonly value that is not true/false, or scopes /
+  readonly without a principal → `-32602` before any SQL, no audit row.
+  An unknown or disabled principal is the engine's call: it answers with
+  an empty scope set.
+- **Context and audit.** The tool `context` jsonb carries
+  `principal_ref`, `principal_scopes`, `readonly` beside `request_user`
+  (also in the `external_exec` stdin envelope, as data). The audit row
+  records `principal_ref` / `principal_scopes` / `principal_readonly`
+  beside `request_user` as soon as `malu$mc2db_invocation` has those
+  columns — a later extension release adds them; the listener probes
+  per request and warns when a bound call went unrecorded.
+- **Tests:** `make -C mc2dbd test` grows from 28 to 43 checks: a
+  `r107.whoami` tool reporting `maludb_core.current_principal_ref()` and
+  `principal_scopes()`, binding / narrowing / readonly / unknown
+  principal, ten malformed-header shapes, bound `tools/list`, and a
+  second daemon under `REQUIRE_PRINCIPAL=1`. The harness now sweeps
+  stale `r107.test.%` servers from an aborted run before seeding.
+- Docs: `docs/maludb-mc2dbd-contract.md` (new "Principal binding"
+  section; which part of R1.1-7 this lands and what still waits:
+  per-account tokens, per-tool grants, filtered discovery),
+  `docs/user-manual.md` §14 / §16, `mc2dbd/README.md`,
+  `mc2dbd/etc/maludb-mc2dbd.conf.example`, `maludb_mc2dbd(8)`.
 
 ### Platform — Ubuntu 26.04 / PostgreSQL 18 (maludb-core-26)
 
@@ -94,6 +138,115 @@ logsd, pageindexd, mcp-broker, CLI and Python driver suites. The Ubuntu
 - **CI:** all jobs on `ubuntu-26.04`; PG matrix is 18 only (required, no
   longer allowed-fail); sanitizer and static-analysis jobs on PG 18 with
   clang-21.
+
+### 0.107.1
+
+**Security fixes from the 2026-12-02 code review.** No table changes and no
+facade changes: `ALTER EXTENSION maludb_core UPDATE` is the whole upgrade,
+tenant schemas do not need `enable_memory_schema` re-run.
+
+- **LLM requests and responses were readable across tenants.** The row
+  policies on `malu$model_request` / `malu$model_response` were still the
+  0.3.0 ones (`account_id IS NULL OR account_id = <mine>`). Requests made
+  for a tenant schema carry `owner_schema` and no account, so any role with
+  table access (`maludb_llm_executor`, `maludb_llm_prompt_author`,
+  `maludb_llm_auditor`) read every tenant's prompts and completions. A row
+  stamped with a tenant schema is now visible, and writable, only from that
+  schema; rows of the shared account-based flow (`owner_schema` =
+  `maludb_core` / `public`) keep the account rule.
+- **`vector_search_by_tags`** (the tenant `maludb_vector_search` facade)
+  applies the session principal's sensitivity ceiling, as
+  `maludb_memory_search` already did. It returns chunk text, so a principal
+  capped at `internal` read `restricted` sources through it.
+- **`semantic_search`** answered `true` for every kind it did not check
+  when a principal was bound. Claims, facts, SVPOR statements and memory
+  detail objects are now tested against their own policies; verbs stay
+  tenant-wide vocabulary; an unknown kind is hidden.
+- **`jwt_verify`** is `SECURITY DEFINER`. It was granted to
+  `maludb_memory_executor`, which could never use it: the key table's
+  policy shows that role no rows. `maludb_memory_auditor` (a `BYPASSRLS`
+  role) loses `SELECT` on `malu$jwt_signing_key`, where it read HS256
+  secrets — enough to mint tokens — and reads the new view
+  `malu_jwt_signing_key_public` instead (every key; `public_jwk` is NULL
+  and `secret_withheld` true for a symmetric one).
+- **`enable_memory_schema` no longer drops what a tenant built.** Every
+  re-run dropped 15 facade views `CASCADE`, taking any view, materialized
+  view or function a tenant had written on top of them, with a NOTICE. It
+  now refuses and names them. `SET maludb_core.enable_schema_drop_dependents
+  = on` restores the old behaviour deliberately.
+- **`maludb-bootstrap`** takes the key material back from the listener
+  role after its blanket grants: no access to `malu$secret_master_key`,
+  `malu$auth_pepper`, `malu$jwt_signing_key`, or to the helper functions
+  that return the master key and the pepper. Existing installations: run
+  the same `REVOKE`s once (they are in the script).
+- Not changed, on purpose: `maludb_model_provider.secret_ref` stays
+  visible to the tenant that set it (it is a pointer, never the secret);
+  signing keys stay in `pg_dump` (a restored database must verify the
+  tokens it issued).
+
+107/107 `pg_regress` (new: `security_01071`); a database upgraded from
+0.106.0 has the same catalog as a fresh 0.107.1 install
+(`scripts/maludb-ext-snapshot.sql`, empty diff).
+
+### 0.107.0
+
+**Principals and scopes reach claims, facts and SVPOR statements.** 0.106.0
+enforced the principal's reach on source packages, documents, memories,
+episodes, chat sessions and pools, and admitted that claims, facts, statements
+and their attributes kept tenant-level policies only — a principal-bound
+session still read every claim and every edge in its tenant. Now:
+
+- **`principal_ref` + `scope`** on `malu$claim`, `malu$fact`,
+  `malu$svpor_statement` and `malu$svpor_attribute`. A row written before this
+  release has no scope and reads as `default`, exactly as 0.106.0 treats a
+  memory; nothing is backfilled. The 0.106.0 stamp trigger runs on all four:
+  a row is stamped with its author whatever the caller claims, lands in the
+  principal's home scope when it names none, and a principal changes or deletes
+  only what it may write.
+- **The RESTRICTIVE policy `principal_scope`** on all four, beside the
+  untouched `tenant_owner`. A claim and a fact are checked against their own
+  `sensitivity`. A statement has none: with a source package it is as readable
+  as that source (the document rule); without one it counts as `internal`. An
+  attribute counts as `internal`. `malu$fact_claim` needs no policy of its own —
+  `tenant_via_fact` looks the fact up under these.
+- **`register_claim(..., p_scope)` / `register_fact(..., p_scope)`** — NULL
+  means the trigger's choice (the principal's home scope, or none). The
+  signature changes, so the old overloads are dropped (two differing only in a
+  defaulted trailing argument would make every call ambiguous); the `/v3/claim`
+  and `/v3/fact` REST routes and any MC2DB registration holding the old OIDs are
+  re-pointed and gain `p_scope`.
+- **Ingest stamps what it writes.** `maludb_memory_ingest_edge`,
+  `maludb_memory_ingest_extraction` and `maludb_graph_import` give the
+  statements and attributes they create the namespace as their scope (graph
+  import now passes its namespace to the extraction worker at all, so its
+  edges also go through the write check). A repeated assertion keeps the scope
+  it has — a legacy NULL adopts the new one — as a document keeps the namespace
+  of its first edge. A document's tag edges (`_document_graph_link`) live in
+  the document's scope; a reindex (`maludb_memory_reindex_apply`) re-derives in
+  the document's scope. `maludb_set_scope` moves a `claim`, a `fact` or a
+  `statement` (its attributes move with it).
+- **Views.** `maludb_claim` / `maludb_fact` carry the principal predicate inside
+  the view, as `maludb_memory` does (the extension owns them, so row security
+  does not reach them); `maludb_svpor_statement` / `maludb_svpor_attribute` are
+  `security_invoker` views and inherit the policy. All four expose
+  `principal_ref` and `scope` as trailing columns.
+- **Search.** `text_search`, `execute_retrieval` and `advanced_retrieve` run as
+  the caller and read the base tables under the policies — verified, nothing to
+  add. `maludb_note_search` (a SECURITY DEFINER worker) now filters on the
+  statement's scope besides the document's.
+- **MC2DB:** the invocation audit row carries the bound principal, its scopes
+  and the readonly flag (written by mc2dbd 0.2.0) — `principal_ref text`,
+  `principal_scopes jsonb`, `principal_readonly boolean` on
+  `malu$mc2db_invocation`, nullable, no policy change.
+
+**After upgrading, re-run `maludb_core.enable_memory_schema('<tenant>')` for
+every tenant** (194 → 198 objects). Until then a tenant keeps its 0.106.0
+views: the statement and attribute views already hide what the policies hide;
+`maludb_claim` / `maludb_fact` filter only once rebuilt. The shared library is
+unchanged.
+
+Regress tests: `principal_scoping_claims` (105 in all). See
+`docs/principal-scoping.md`.
 
 ### 0.106.0
 

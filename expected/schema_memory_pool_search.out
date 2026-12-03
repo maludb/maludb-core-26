@@ -70,7 +70,7 @@ SET search_path TO smp, maludb_core, public;
 SELECT object_count AS enable_object_count
 FROM maludb_core.enable_memory_schema();
 enable_object_count
-194
+198
 (1 row)
 INSERT INTO maludb_subject(subject_type, canonical_name, aliases, description)
 VALUES ('project', 'zozocal', ARRAY['zzc'], 'schema-memory pool search project')

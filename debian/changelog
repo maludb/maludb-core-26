@@ -1,3 +1,36 @@
+maludb (0.107.1-1) resolute; urgency=high
+
+  * Extension 0.107.1: security fixes from the 2026-12-02 code review; no
+    table or facade changes (ALTER EXTENSION UPDATE only).
+    - LLM request / response row policies are per tenant schema (they were
+      readable across tenants when the request carried no account).
+    - vector_search_by_tags applies the principal's sensitivity ceiling.
+    - semantic_search checks every object kind for a bound principal.
+    - jwt_verify runs with its owner's rights; auditors read
+      malu_jwt_signing_key_public instead of the key table.
+    - enable_memory_schema refuses to drop objects built on the facade
+      views (maludb_core.enable_schema_drop_dependents = on to allow it).
+  * maludb-bootstrap withholds the secret store's master key, the token
+    pepper and the JWT signing keys from the listener role.
+  * 107/107 pg_regress on PostgreSQL 18 (new: security_01071).
+
+ -- Edward Honour <ed@maludb.org>  Wed, 02 Dec 2026 21:47:25 +0000
+
+maludb (0.107.0-1) resolute; urgency=medium
+
+  * Extension 0.107.0: principals and scopes reach claims, facts, SVPOR
+    statements and attributes (principal_ref + scope, the RESTRICTIVE
+    principal_scope policy and the stamp trigger on all four; NULL scope
+    reads as 'default', nothing backfilled). register_claim / register_fact
+    take p_scope; memory_ingest_edge, memory_ingest_extraction and
+    graph_import stamp the statements they write with their namespace;
+    maludb_set_scope moves a claim, a fact or a statement. Re-run
+    enable_memory_schema per tenant (194 -> 198 objects).
+  * The MC2DB invocation audit row carries the bound principal, its scopes
+    and the readonly flag (written by mc2dbd 0.2.0).
+  * 105/105 pg_regress on PostgreSQL 18 (new: principal_scoping_claims).
+
+ -- Edward Honour <ed@maludb.org>  Fri, 31 Oct 2026 18:30:00 +0000
 maludb (0.106.0-2) resolute; urgency=high
 
   * Security hardening of the listener and the C extension; no schema

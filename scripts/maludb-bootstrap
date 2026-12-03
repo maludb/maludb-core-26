@@ -354,6 +354,29 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA maludb_core TO ${SERVICE_USER};
 GRANT EXECUTE ON ALL FUNCTIONS  IN SCHEMA mc2db        TO ${SERVICE_USER};
 GRANT EXECUTE ON ALL FUNCTIONS  IN SCHEMA maludb_core  TO ${SERVICE_USER};
 GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA mc2db        TO ${SERVICE_USER};
+-- The blanket grants above are for the tools the listener dispatches. They
+-- must not hand the network-facing role the key material itself: the secret
+-- store's master key, the token pepper, the JWT signing keys, or the helper
+-- functions that return the first two. Token and JWT verification run with
+-- their owner's rights and do not need these. A deployment whose tools must
+-- resolve stored secrets grants maludb_secret_consumer to the listener role
+-- on purpose.
+REVOKE ALL ON
+    maludb_core.\"malu\$secret_master_key\",
+    maludb_core.\"malu\$auth_pepper\",
+    maludb_core.\"malu\$jwt_signing_key\"
+    FROM ${SERVICE_USER};
+DO \$\$
+DECLARE
+    f text;
+BEGIN
+    FOREACH f IN ARRAY ARRAY['__secret_master_key()', '__secret_master_key_passphrase()', '__auth_pepper()'] LOOP
+        IF pg_catalog.to_regprocedure('maludb_core.' || f) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION maludb_core.%s FROM %I', f, '${SERVICE_USER}');
+        END IF;
+    END LOOP;
+END
+\$\$;
 
 -- Model gateway role
 GRANT USAGE  ON SCHEMA maludb_core TO ${MODELD_USER};

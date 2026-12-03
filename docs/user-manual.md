@@ -34,10 +34,10 @@ MaluDB is a memory DBMS built on PostgreSQL 18. It is delivered as:
 
 | | |
 |---|---|
-| Extension `default_version` | **0.106.0** (0.106.0: principals and scopes inside a tenant — the session names who is asking and the engine enforces that principal's scopes and sensitivity ceiling on reads, writes and search; forgetting works on every search path; skill review state, principal grants and load events; pool presence facades — see `docs/principal-scoping.md`; re-run `enable_memory_schema` per tenant; 0.105.3: text comparisons in functions called with a `name` argument use their indexes — the per-statement dirty-queue purge and memory search no longer scan a schema's rows; 0.105.2: foreign-key indexes for the extension's bulk deletes — source packages, community replacement, ANN-indexed compartments; 0.105.1: `malu_vector` text output reads back exactly, so dumps and copies keep embeddings bit for bit; 0.105.0: `pg_dump` carries MaluDB's data — data tables registered with `pg_extension_config_dump`, installed rows and per-database secrets excluded; 0.101.0–0.104.0: unified-graph path finding, graph communities and analytics, in-core graph import, and the relational data-model graph — see CHANGELOG; on 0.100.0 document/note reindex protocol: a background worker re-derives a document's/note's SVPOR graph footprint against the current graph via `maludb_memory_reindex_claim` → `maludb_memory_reindex_apply` (replace the `$source`-anchored statement footprint, re-ingest idempotently with the document section stripped; shared subjects/verbs merge; embeddings refresh via the 0.95.0 dirty-queue triggers), with `last_indexed`/`last_indexed_model` watermarks on `malu$document` — the documents/notes analogue of the 0.99.0 skill reindex; core never calls a model — on 0.99.0 skill reindex protocol: a background worker re-derives a skill's discovery tags against the current graph via `maludb_skill_reindex_claim` → `maludb_skill_reindex_apply` (replace-`extracted`, preserves curator `manual` tags), with `last_indexed`/`last_indexed_model` watermarks on `malu$skill_package`; core never calls a model — a `claim → apply` contract an external worker drives — on 0.98.0 note retrieval by subject/verb: one-call `maludb_note_search` over extracted SVO edges — subject patterns against both statement endpoints, verb-exact/verb-like bidirectional containment, both statement→document rails, one row per note with matched edges aggregated — plus deterministic `maludb_note_query_parse` free-text parsing against the tenant verb catalog — on 0.97.0 agent-skill distribution, 0.96.0 event kinds as first-class subject types, and the 0.95.0 semantic spine; earlier: episodes-as-subjects, memory-model episodes/attributes, vector compartments, in-database model gateway, link helpers, one-call extraction ingest; V4 acceptance artefacts remain `scripts/maludb-fieldtest-v4`, `bench/v4/run-bench`, and `docs/v4/acceptance-matrix.md`) |
+| Extension `default_version` | **0.107.1** (0.107.1: security fixes — LLM request/response row policies per tenant schema, sensitivity ceiling in `vector_search_by_tags`, every kind checked in `semantic_search`, `jwt_verify` usable by executors, no silent drop of tenant views in `enable_memory_schema`; 0.107.0: principals and scopes reach claims, facts, SVPOR statements and attributes — `principal_ref` + `scope`, the RESTRICTIVE policy and the stamp trigger on all four; `register_claim` / `register_fact` take `p_scope`; ingest, extraction and graph import stamp statements with their namespace; `maludb_set_scope` moves claims, facts and statements; re-run `enable_memory_schema` per tenant, 194 → 198 objects; 0.106.0: principals and scopes inside a tenant — the session names who is asking and the engine enforces that principal's scopes and sensitivity ceiling on reads, writes and search; forgetting works on every search path; skill review state, principal grants and load events; pool presence facades — see `docs/principal-scoping.md`; re-run `enable_memory_schema` per tenant; 0.105.3: text comparisons in functions called with a `name` argument use their indexes — the per-statement dirty-queue purge and memory search no longer scan a schema's rows; 0.105.2: foreign-key indexes for the extension's bulk deletes — source packages, community replacement, ANN-indexed compartments; 0.105.1: `malu_vector` text output reads back exactly, so dumps and copies keep embeddings bit for bit; 0.105.0: `pg_dump` carries MaluDB's data — data tables registered with `pg_extension_config_dump`, installed rows and per-database secrets excluded; 0.101.0–0.104.0: unified-graph path finding, graph communities and analytics, in-core graph import, and the relational data-model graph — see CHANGELOG; on 0.100.0 document/note reindex protocol: a background worker re-derives a document's/note's SVPOR graph footprint against the current graph via `maludb_memory_reindex_claim` → `maludb_memory_reindex_apply` (replace the `$source`-anchored statement footprint, re-ingest idempotently with the document section stripped; shared subjects/verbs merge; embeddings refresh via the 0.95.0 dirty-queue triggers), with `last_indexed`/`last_indexed_model` watermarks on `malu$document` — the documents/notes analogue of the 0.99.0 skill reindex; core never calls a model — on 0.99.0 skill reindex protocol: a background worker re-derives a skill's discovery tags against the current graph via `maludb_skill_reindex_claim` → `maludb_skill_reindex_apply` (replace-`extracted`, preserves curator `manual` tags), with `last_indexed`/`last_indexed_model` watermarks on `malu$skill_package`; core never calls a model — a `claim → apply` contract an external worker drives — on 0.98.0 note retrieval by subject/verb: one-call `maludb_note_search` over extracted SVO edges — subject patterns against both statement endpoints, verb-exact/verb-like bidirectional containment, both statement→document rails, one row per note with matched edges aggregated — plus deterministic `maludb_note_query_parse` free-text parsing against the tenant verb catalog — on 0.97.0 agent-skill distribution, 0.96.0 event kinds as first-class subject types, and the 0.95.0 semantic spine; earlier: episodes-as-subjects, memory-model episodes/attributes, vector compartments, in-database model gateway, link helpers, one-call extraction ingest; V4 acceptance artefacts remain `scripts/maludb-fieldtest-v4`, `bench/v4/run-bench`, and `docs/v4/acceptance-matrix.md`) |
 | Last release tag | **`v4.5.0`** at extension `0.100.0` (skill + document/note reindex protocols, agent-skill distribution, note retrieval; 2026-06-17) |
 | Supported PostgreSQL majors | 18 (Ubuntu 26.04; the 24.04 / PG 16-17 line is maludb/maludb-core) |
-| Test suite | 104 `pg_regress` targets on PG 18 + restd / realtimed / CLI / libmaludb v0.2 / pageindexd parser smoke |
+| Test suite | 105 `pg_regress` targets on PG 18 + restd / realtimed / CLI / libmaludb v0.2 / pageindexd parser smoke |
 | Shipped services | `maludb_modeld`, `maludb_mc2dbd`, `mcp-broker`, `maludb-restd`, `maludb-realtimed`, `maludb-pageindexd` |
 | Shipped SDKs | C (`libmaludb` v0.2.0 — pool/skill/node wrappers), Python, Node.js, PHP (`maludb/client` via Composer) |
 | Shipped CLI | `maludb` v0.1.0 (V3-CLI-01) |
@@ -951,6 +951,38 @@ curl -fsS -X POST http://127.0.0.1:5329/ \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"maludb.health","arguments":{}}}'
 ```
 
+Call as a principal (maludb_core 0.106.0 — see `docs/principal-scoping.md`).
+The listener holds one tenant login; three request headers say who is
+asking within it, and the listener `SET LOCAL`s
+`maludb_core.principal_ref` / `principal_scopes` / `principal_readonly` inside
+the request transaction so the engine's row policies apply to everything
+the tool runs:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:5329/ \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <token>' \
+  -H 'X-MaluDB-User: ops-console' \
+  -H 'X-MaluDB-Principal: agent:44' \
+  -H 'X-MaluDB-Scopes: ["agent:44","dept:3"]' \
+  -H 'X-MaluDB-Readonly: true' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"maludb.context.read","arguments":{"session_id":1}}}'
+```
+
+- `X-MaluDB-Principal` is the `principal_ref` registered with
+  `maludb_principal_upsert` (`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,119}$`).
+- `X-MaluDB-Scopes` (optional) is a JSON array of strings, or `a,b,c`; it can
+  only narrow the principal's stored grants.
+- `X-MaluDB-Readonly` (optional) refuses every scoped write.
+- Without `X-MaluDB-Principal` the call runs unrestricted, as before. With
+  `REQUIRE_PRINCIPAL=1` in `/etc/maludb/maludb-mc2dbd.conf` (or
+  `--require-principal`) a bare `tools/call` / `tools/list` is refused with
+  JSON-RPC error `-32001 principal required`. A malformed header is refused
+  with `-32602` before any SQL. An unknown or disabled principal is served by
+  the engine with an empty scope set (nothing readable).
+- The tool's `context` carries `principal_ref`, `principal_scopes` and
+  `readonly` beside `request_user`.
+
 ### 13.1 Seeded Tools
 
 The `maludb.r10` server profile currently advertises 17 tools:
@@ -1163,6 +1195,13 @@ Authorization: Bearer <token>
 
 The binary accepts `--bearer-token`, `BEARER_TOKEN`, or the legacy
 `MALUDB_MC2DBD_TOKEN` environment variable.
+
+The bearer token identifies the *service* in front of the listener, not
+the agent or person it is acting for. Have that service name the principal
+on every call (`X-MaluDB-Principal`, §14) and, once every caller does,
+set `REQUIRE_PRINCIPAL=1` so an unscoped call cannot slip through. The
+headers can only narrow what the tenant login may do; whoever holds the
+token can still name any principal, so keep the token with the service.
 
 ## 17. Monitoring
 

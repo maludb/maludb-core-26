@@ -179,12 +179,57 @@ json_t *db_end_request(PGconn *conn, char *err_buf, size_t errsz)
     return o;
 }
 
+bool db_bind_principal(PGconn *conn, const mc2dbd_principal *p,
+                       char *err_buf, size_t errsz)
+{
+    if (!p || !p->ref) return true;
+    char *scopes_text = mc2dbd_principal_scopes_text(p);
+    /* principal_scopes = '' means "no narrowing" to the engine (the
+     * stored grants apply in full); principal_readonly = 'off' is read
+     * as not-on. Values travel as bind parameters: nothing from the
+     * request is ever spliced into SQL text. */
+    const char *params[3] = {
+        p->ref,
+        scopes_text ? scopes_text : "",
+        p->readonly ? "on" : "off",
+    };
+    PGresult *r = PQexecParams(conn,
+        "SELECT set_config('maludb_core.principal_ref',      $1, true), "
+        "       set_config('maludb_core.principal_scopes',   $2, true), "
+        "       set_config('maludb_core.principal_readonly', $3, true)",
+        3, NULL, params, NULL, NULL, 0);
+    bool ok = PQresultStatus(r) == PGRES_TUPLES_OK;
+    if (!ok) copy_err(err_buf, errsz, r, "principal binding failed");
+    PQclear(r);
+    free(scopes_text);
+    return ok;
+}
+
+/* Does malu$mc2db_invocation carry the principal columns? They are not
+ * part of maludb_core 0.106.0; the listener writes them as soon as an
+ * extension release adds them, without a rebuild. One catalog lookup
+ * per audit row — the connection is per request anyway. */
+static bool audit_has_principal_columns(PGconn *conn)
+{
+    PGresult *r = PQexec(conn,
+        "SELECT count(*) FROM pg_catalog.pg_attribute "
+        "WHERE attrelid = 'maludb_core.malu$mc2db_invocation'::regclass "
+        "  AND attname IN ('principal_ref','principal_scopes','principal_readonly') "
+        "  AND NOT attisdropped");
+    bool has = PQresultStatus(r) == PGRES_TUPLES_OK
+            && PQntuples(r) == 1
+            && strcmp(PQgetvalue(r, 0, 0), "3") == 0;
+    PQclear(r);
+    return has;
+}
+
 bool db_audit_write(PGconn *conn,
                     const char *call_id_uuid,
                     int64_t tool_id_or_zero,
                     const char *tool_name,
                     const char *implementation_type,
                     const char *request_user,
+                    const mc2dbd_principal *principal,
                     bool success,
                     const char *error_code,
                     const char *error_message,
@@ -193,7 +238,9 @@ bool db_audit_write(PGconn *conn,
     char tool_id_buf[32], duration_buf[16];
     snprintf(tool_id_buf, sizeof tool_id_buf, "%lld", (long long)tool_id_or_zero);
     snprintf(duration_buf, sizeof duration_buf, "%d", duration_ms);
-    const char *params[9] = {
+    bool bound = principal && principal->ref;
+    char *scopes_text = bound ? mc2dbd_principal_scopes_text(principal) : NULL;
+    const char *params[12] = {
         call_id_uuid,
         tool_id_or_zero ? tool_id_buf : NULL,
         tool_name,
@@ -203,19 +250,39 @@ bool db_audit_write(PGconn *conn,
         error_code,
         error_message,
         duration_buf,
+        bound ? principal->ref : NULL,
+        scopes_text,                       /* NULL = no narrowing */
+        bound ? (principal->readonly ? "t" : "f") : NULL,
     };
-    const char *sql =
+    const char *sql_plain =
         "INSERT INTO maludb_core.malu$mc2db_invocation"
         "  (call_id, tool_id, tool_name, implementation_type, "
         "   request_user, database_role, success, error_code, "
         "   error_message, started_at, finished_at, duration_ms) "
         "VALUES ($1::uuid, $2::bigint, $3, $4, $5, current_user::name, "
         "        $6::boolean, $7, $8, now(), now(), $9::integer)";
-    PGresult *r = PQexecParams(conn, sql, 9, NULL, params, NULL, NULL, 0);
+    const char *sql_principal =
+        "INSERT INTO maludb_core.malu$mc2db_invocation"
+        "  (call_id, tool_id, tool_name, implementation_type, "
+        "   request_user, database_role, success, error_code, "
+        "   error_message, started_at, finished_at, duration_ms, "
+        "   principal_ref, principal_scopes, principal_readonly) "
+        "VALUES ($1::uuid, $2::bigint, $3, $4, $5, current_user::name, "
+        "        $6::boolean, $7, $8, now(), now(), $9::integer, "
+        "        $10, $11::jsonb, $12::boolean)";
+    bool with_principal = audit_has_principal_columns(conn);
+    PGresult *r = PQexecParams(conn,
+        with_principal ? sql_principal : sql_plain,
+        with_principal ? 12 : 9, NULL, params, NULL, NULL, 0);
     bool ok = PQresultStatus(r) == PGRES_COMMAND_OK;
     if (!ok)
         LOG_WARN("audit insert failed: %s", PQresultErrorMessage(r));
+    else if (bound && !with_principal)
+        LOG_WARN("audit row %s: principal %s not recorded "
+                 "(malu$mc2db_invocation has no principal columns)",
+                 call_id_uuid, principal->ref);
     PQclear(r);
+    free(scopes_text);
     return ok;
 }
 
