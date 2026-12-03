@@ -120,10 +120,16 @@ class LogsdSmoke(unittest.TestCase):
             cur.execute(
                 "SELECT audit_event('logsd_smoke_kind', NULL, NULL, '{\"i\":2}'::jsonb, NULL)")
 
+        # As in the http test: catch up with whatever the database already holds.
         worker = Worker(self.pool, batch_size=100)
-        summary = worker.iterate_once()
-        self.assertGreaterEqual(summary["records"], 2)
-        self.assertEqual(summary["errors"], 0)
+        total = 0
+        for _ in range(200):
+            summary = worker.iterate_once()
+            self.assertEqual(summary["errors"], 0)
+            total += summary["records"]
+            if summary["records"] == 0:
+                break
+        self.assertGreaterEqual(total, 2)
 
         with open(path) as f:
             lines = [json.loads(l) for l in f if l.strip()]
@@ -143,9 +149,9 @@ class LogsdSmoke(unittest.TestCase):
             cur_val = int(cur.fetchone()[0])
             self.assertGreater(cur_val, 0)
 
-            # A malu$log_drain_run row was recorded with records >= 2.
+            # malu$log_drain_run rows were recorded, with at least 2 records in all.
             cur.execute(
-                "SELECT MAX(records) FROM malu$log_drain_run "
+                "SELECT SUM(records) FROM malu$log_drain_run "
                 "WHERE drain_id = %s", (drain_id,))
             self.assertGreaterEqual(cur.fetchone()[0], 2)
 
@@ -165,10 +171,18 @@ class LogsdSmoke(unittest.TestCase):
             cur.execute(
                 "SELECT emit_event('logsd_smoke_rt', '{\"i\":2}'::jsonb)")
 
+        # A new drain starts at the beginning of the stream, so on a database
+        # that already holds events (the one pg_regress leaves) the two new
+        # ones come after the backlog: iterate until the drain has caught up.
         worker = Worker(self.pool, batch_size=100)
-        summary = worker.iterate_once()
-        self.assertGreaterEqual(summary["records"], 2)
-        self.assertEqual(summary["errors"], 0)
+        total = 0
+        for _ in range(50):
+            summary = worker.iterate_once()
+            self.assertEqual(summary["errors"], 0)
+            total += summary["records"]
+            if summary["records"] == 0:
+                break
+        self.assertGreaterEqual(total, 2)
 
         self.assertGreaterEqual(len(_Collector.received), 1)
         records = []
