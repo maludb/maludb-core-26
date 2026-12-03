@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It describes a PHP front-end template that is not in this repository. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # MaluDB Front-End Template — PHP + Bootstrap 5 + HTMX (Direct PDO)
 
 A starter template for building server-driven web front-ends on top of **MaluDB**, using **PHP** on the back end, **Bootstrap 5** for responsive component-based UI, and **HTMX** for dynamic, partial-page interactivity.

@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It is the gap analysis written against that handoff. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # Embedding Handoff — Coding-Agent Analysis & Gap Report
 
 > **Reviewed against:** `sql/extension/maludb_core--0.87.0.sql` (the installed

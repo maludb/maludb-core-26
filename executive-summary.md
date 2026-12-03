@@ -156,7 +156,7 @@ have done all they can.
 
 ---
 
-*Deeper reading:* `README.md` (status), `design-notes.md` (doctrine),
+*Deeper reading:* `README.md` (status), `docs/archive/design-notes.md` (doctrine),
 `requirements.md` §4 (retrieval planning), `docs/semantic-entity-embeddings.md`
 (the 0.95.0 vector boundary), `docs/memory-extraction-json-contract.md`
-(ingest contract), `SVPOR_ERD.md` (schema).
+(ingest contract), `docs/archive/SVPOR_ERD.md` (schema).

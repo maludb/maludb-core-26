@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It is an end-to-end test narrative from the 0.9x line. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # MaluDB End-to-End Test — The "MIST" Project
 
 > **Status:** living document. Built and maintained against the installed

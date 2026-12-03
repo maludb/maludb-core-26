@@ -173,7 +173,7 @@ SELECT embed_demo.maludb_memory_ingest_edge(
     p_embedding_model => 'demo-4d') = :oracle_stmt AS edge_idempotent;
 -- EXPECT: t  (same statement_id). NOTE: chunks are NOT deduplicated — a
 -- re-ingest adds another chunk to the compartment; chunk-level dedup is a
--- Tier-2 concern (tracked in embedding-handoff-analysis.md).
+-- Tier-2 concern (tracked in ../../docs/archive/embedding-handoff-analysis.md).
 
 -- =====================================================================
 -- ASSERT 7 — re-enable stays clean (idempotent).

@@ -106,6 +106,49 @@ if [[ -n "$manual_tag" && -n "$readme_tag" && "$manual_tag" != "$readme_tag" ]];
     fail=1
 fi
 
+# --- test counts (README, CONTRIBUTING, packaging guide vs the Makefile) ---
+makefile="$repo_root/Makefile"
+regress_n="$(sed -n 's/^REGRESS *= *//p' "$makefile" | wc -w)"
+for spec in "README.md|\*\*([0-9]+) pg_regress targets\*\*" \
+            "CONTRIBUTING.md|([0-9]+)/[0-9]+ pg_regress" \
+            "docs/packaging.md|All ([0-9]+) tests passed"; do
+    f="${spec%%|*}"; re="${spec#*|}"
+    n="$(grep -oE "$re" "$repo_root/$f" | head -1 | sed -E "s#$re#\1#")"
+    if [[ -z "$n" ]]; then
+        issues+=("could not find the pg_regress count in $f")
+        fail=1
+    elif [[ "$n" != "$regress_n" ]]; then
+        issues+=("pg_regress count mismatch: Makefile REGRESS has $regress_n, $f says $n")
+        fail=1
+    fi
+done
+
+# --- the package version carries the extension version ---
+deb_version="$(sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' "$repo_root/debian/changelog")"
+if [[ -n "$control_version" && "${deb_version%%-*}" != "$control_version" ]]; then
+    issues+=("debian/changelog top entry is $deb_version, control default_version is $control_version")
+    fail=1
+fi
+
+# --- every shipped SQL file is in the Makefile and the other way round ---
+shipped="$(cd "$repo_root" && ls sql/extension/*.sql | sort)"
+listed="$(sed -n '/^DATA /,/[^\\]$/p' "$makefile" | grep -oE 'sql/extension/[^ \\]+' | sort)"
+if [[ "$shipped" != "$listed" ]]; then
+    issues+=("sql/extension and the Makefile DATA list differ: $(comm -3 <(echo "$shipped") <(echo "$listed") | tr -s '\t\n' ' ')")
+    fail=1
+fi
+if [[ -n "$control_version" && ! -f "$repo_root/sql/extension/maludb_core--$control_version.sql" ]]; then
+    issues+=("no full install script for default_version $control_version")
+    fail=1
+fi
+
+# --- the upgrade floor named in the README is the oldest full install script ---
+floor="$(cd "$repo_root" && ls sql/extension/ | sed -n 's/^maludb_core--\([0-9.]*[0-9]\)\.sql$/\1/p' | sort -V | head -1)"
+if ! grep -qF "upgrades from **$floor**" "$readme"; then
+    issues+=("README does not name the upgrade floor $floor (expected the text: upgrades from **$floor**)")
+    fail=1
+fi
+
 # --- supported PostgreSQL majors ---
 # Manual: "Supported PostgreSQL majors | 16, 17, 18 (...)" — pick the list
 # portion of the table cell (up to the parenthetical), then extract versions

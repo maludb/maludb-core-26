@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It describes extension 0.83.0. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # SVPOR — Entity-Relationship Diagrams
 
 > Source of truth: `sql/extension/maludb_core--0.83.0.sql` (full install script).

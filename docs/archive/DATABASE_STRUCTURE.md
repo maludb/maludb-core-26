@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It describes extension 0.76.1. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # MaluDB — Complete Database Structure Reference
 
 > **Generated:** 2026-05-25 from the authoritative extension install script 

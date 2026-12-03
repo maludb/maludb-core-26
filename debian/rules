@@ -82,6 +82,16 @@ override_dh_installsystemd:
 	dh_installsystemd -p maludb-mc2dbd --no-enable --no-start
 	rm -f debian/maludb-mc2dbd.service
 
+execute_after_dh_install:
+	# The shipped config speaks of the source install's OS user
+	# (maludb_mc2dbd). In the package the unit runs as maludb-mc2dbd, so
+	# peer authentication needs a map to the role; say so where the
+	# operator sets the connection (debian/README.Debian has the lines).
+	sed -i -e 's|^# maludb_mc2dbd; with peer auth the PG role name must match. Bootstrap$$|# maludb-mc2dbd in this package, while the PG role is maludb_mc2dbd: peer auth needs|' \
+	       -e 's|^# creates this PG role with the right grants.$$|# the pg_ident map in /usr/share/doc/maludb-mc2dbd/README.Debian, or a password.|' \
+	    debian/maludb-mc2dbd/etc/maludb/maludb-mc2dbd.conf
+	grep -q 'pg_ident map' debian/maludb-mc2dbd/etc/maludb/maludb-mc2dbd.conf
+
 override_dh_auto_test:
 	# Skip pg_regress at package-build time — it requires a running
 	# cluster. Operators run `make installcheck` after install.

@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It is a planning handoff from before the extraction pipeline was built. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # Planning Handoff: Subject / Verb / Predicate Extraction for Memory Database Ingestion
 
 ## Purpose of This Document

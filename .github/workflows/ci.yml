@@ -87,6 +87,12 @@ jobs:
             results/
           if-no-files-found: ignore
 
+      - name: Upgrade path (a database upgraded from the floor equals a fresh install)
+        env:
+          PGHOST: /var/run/postgresql
+          PGUSER: postgres
+        run: scripts/maludb-check-upgrade-path
+
       - name: Build mc2dbd listener
         run: make -C mc2dbd PG_CONFIG="$PG_CONFIG"
 
@@ -118,6 +124,20 @@ jobs:
           PGDATABASE: maludb
         run: make -C mc2dbd test PG_CONFIG="$PG_CONFIG"
 
+      - name: CLI and log-drain service tests
+        # Source-only components: no package, so this is the only place
+        # they are exercised. They run against the database pg_regress left.
+        env:
+          PGHOST: /var/run/postgresql
+          PGUSER: postgres
+          MALUDB_DB: contrib_regression
+          MALUDB_LOGSD_DB: contrib_regression
+        run: |
+          set -euxo pipefail
+          sudo apt-get install -y python3-psycopg
+          (cd cli/maludb && PYTHONPATH=src python3 -m unittest tests.test_smoke)
+          (cd services/maludb-logsd && PYTHONPATH=src python3 -m unittest tests.test_smoke)
+
   # ---------------------------------------------------------------------
   # Stage 8 (V3-DOC-01) — documentation/version consistency gate. Runs on
   # ubuntu-26.04 without any PG install; the check is text-only.
@@ -135,14 +155,11 @@ jobs:
   # the PG backend via a systemd drop-in so the sanitizer initializes
   # before PG's allocator wrappers run.
   #
-  # Marked continue-on-error for the first iteration — sanitizer
-  # integration with a stock PGDG cluster is finicky; we treat this as
-  # informational until it's been stabilized on a couple of runs.
+  # Gating since 2026-12: a sanitizer report fails the build.
   # ---------------------------------------------------------------------
   sanitizer:
     name: ASan + UBSan (PG 18)
     runs-on: ubuntu-26.04
-    continue-on-error: true
     env:
       PG_CONFIG: /usr/lib/postgresql/18/bin/pg_config
       PG_HBA: /etc/postgresql/18/main/pg_hba.conf
@@ -250,6 +267,76 @@ jobs:
         run: |
           sudo journalctl -u postgresql@18-main --no-pager -n 500 || true
           sudo tail -n 400 /var/log/postgresql/postgresql-18-main.log || true
+
+  # ---------------------------------------------------------------------
+  # The Debian packages: built as a release builds them, installed on a
+  # clean runner, and checked for what an operator gets: the extension at
+  # the control file's version, only the supported SQL files, the
+  # listener binary, the unit and its user.
+  # ---------------------------------------------------------------------
+  deb:
+    name: Debian packages build + install (PG 18)
+    runs-on: ubuntu-26.04
+    env:
+      PG_HBA: /etc/postgresql/18/main/pg_hba.conf
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PG 18 (PGDG) + packaging tools
+        run: |
+          set -euxo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL "$PGDG_KEY_URL" \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "${VERSION_CODENAME}")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo systemctl stop postgresql 2>/dev/null || true
+          sudo apt-get purge -y 'postgresql-*' 'postgresql-client-*' 2>/dev/null || true
+          sudo apt-get autoremove -y || true
+          sudo apt-get install -y \
+            postgresql-18 postgresql-server-dev-18 postgresql-server-dev-all \
+            postgresql-18-pgvector postgresql-18-pgaudit \
+            debhelper devscripts build-essential pkg-config \
+            libpq-dev libmicrohttpd-dev libjansson-dev libgnutls28-dev libcurl4-openssl-dev
+
+      - name: dpkg-buildpackage
+        run: |
+          set -euxo pipefail
+          dpkg-buildpackage -b -us -uc
+          ls -la ../*.deb
+
+      - name: Package contents
+        run: |
+          set -euxo pipefail
+          ver=$(sed -n "s/^default_version *= *'\(.*\)'.*/\1/p" maludb_core.control)
+          ext=$(ls ../postgresql-18-maludb-core_*.deb)
+          lst=$(ls ../maludb-mc2dbd_*.deb)
+          dpkg -c "$ext" | grep -q "extension/maludb_core--$ver.sql"
+          # Exactly the SQL files of the tree: nothing older than the floor.
+          want=$(ls sql/extension/*.sql | xargs -n1 basename | sort)
+          got=$(dpkg -c "$ext" | grep -oE 'maludb_core--[^/]*\.sql$' | sort)
+          diff <(echo "$want") <(echo "$got")
+          dpkg -c "$lst" | grep -q './usr/sbin/maludb_mc2dbd$'
+          dpkg -c "$lst" | grep -q 'maludb-mc2dbd.service$'
+
+      - name: Install the packages and use them
+        run: |
+          set -euxo pipefail
+          sudo apt-get install -y ../postgresql-18-maludb-core_*.deb ../maludb-mc2dbd_*.deb
+          ver=$(sed -n "s/^default_version *= *'\(.*\)'.*/\1/p" maludb_core.control)
+          sudo systemctl start postgresql@18-main
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE debcheck"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -d debcheck -c "CREATE EXTENSION maludb_core CASCADE" >/dev/null
+          got=$(sudo -u postgres psql -At -d debcheck -c "SELECT extversion FROM pg_extension WHERE extname='maludb_core'")
+          test "$got" = "$ver"
+          sudo -u postgres psql -At -d debcheck -c "SELECT maludb_core.maludb_core_version()"
+          /usr/sbin/maludb_mc2dbd --version
+          getent passwd maludb-mc2dbd
+          systemctl cat maludb-mc2dbd.service | grep -E '^User=maludb-mc2dbd$'
+          grep -q 'pg_ident map' /etc/maludb/maludb-mc2dbd.conf
+          # Not enabled by the package: the operator wires credentials first.
+          ! systemctl is-enabled --quiet maludb-mc2dbd.service
 
   # ---------------------------------------------------------------------
   # clang-tidy + scan-build over src/. Reports only — not gating yet.

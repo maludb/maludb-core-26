@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It is the feasibility study for the move to Ubuntu 26.04 and PostgreSQL 18, which is done. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # Ubuntu 26.04 + PostgreSQL 18 — Upgrade Feasibility & Level of Effort
 
 > **Status (2026-10-16): executed in [maludb/maludb-core-26](https://github.com/maludb/maludb-core-26).**

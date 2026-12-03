@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It holds the early design notes. For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # MaluDB Design Notes
 
 This is a living architectural design notebook for MaluDB. It translates the conceptual model in `white-paper.md` and the implementation contract in `requirements.md` into concrete design decisions for the DBMS, PostgreSQL extension layout, external services, local model integration, and MCP-compatible tool calling. The narrower first release is defined in `release-1.0-requirements.md` and `release-1.0-build-plan.md`.

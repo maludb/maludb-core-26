@@ -1,3 +1,5 @@
+> **Archived.** This document is kept for history and is not maintained. It is the original staged build plan (Stage 1 onwards). For the current state see `README.md`, `docs/user-manual.md` and `CHANGELOG.md`.
+
 # MaluDB Build Path
 
 This is a living build path for MaluDB. It records the staged implementation order, verification gates, and reusable prompts needed to build the DBMS through the PostgreSQL extension, memory object model, retrieval layer, model integration, MCP interface, and hardening work.
