@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# maludb-check-upgrade-path — release gate: a database upgraded from the
+# supported floor has the same catalog as a fresh install.
+#
+# Creates two scratch databases on the reachable cluster:
+#   fresh     CREATE EXTENSION maludb_core
+#   upgraded  CREATE EXTENSION maludb_core VERSION '<floor>' + ALTER EXTENSION ... UPDATE
+# runs scripts/maludb-ext-snapshot.sql against both and diffs everything above
+# the snapshot's INFORMATIONAL section. Both databases are dropped at the end.
+#
+# The extension files under test must already be installed (make install).
+# The floor is the oldest full install script in sql/extension: databases
+# below it are not supported by this tree (see README, "Supported upgrades").
+#
+# Usage: scripts/maludb-check-upgrade-path [--keep]
+#   connection: the usual libpq variables (PGHOST, PGUSER, ...); the role must
+#   be a superuser.
+# Exit: 0 equal, 1 different, 2 could not run.
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
+FLOOR=$(ls "$ROOT"/sql/extension/ | sed -n 's/^maludb_core--\([0-9.]*[0-9]\)\.sql$/\1/p' | sort -V | head -1)
+TARGET=$(sed -n "s/^default_version *= *'\(.*\)'.*/\1/p" "$ROOT/maludb_core.control")
+[ -n "$FLOOR" ] && [ -n "$TARGET" ] || { echo "cannot read the floor or the target version" >&2; exit 2; }
+F="maludb_upgcheck_fresh_$$"; U="maludb_upgcheck_upg_$$"
+OUT=$(mktemp -d)
+P=(psql -X -q -v ON_ERROR_STOP=1)
+cleanup() {
+    [ "$KEEP" = 1 ] && { echo "kept: databases $F $U, snapshots in $OUT"; return; }
+    "${P[@]}" -d postgres -c "DROP DATABASE IF EXISTS $F" -c "DROP DATABASE IF EXISTS $U" >/dev/null 2>&1 || true
+    rm -rf "$OUT"
+}
+trap cleanup EXIT
+echo "==> upgrade path $FLOOR -> $TARGET against a fresh $TARGET"
+"${P[@]}" -d postgres -c "CREATE DATABASE $F" -c "CREATE DATABASE $U" || exit 2
+export PGOPTIONS="-c client_min_messages=warning"
+"${P[@]}" -d "$F" -c "CREATE EXTENSION maludb_core CASCADE" || exit 2
+"${P[@]}" -d "$U" -c "CREATE EXTENSION maludb_core VERSION '$FLOOR' CASCADE" || { echo "FAIL  version $FLOOR does not install" >&2; exit 1; }
+"${P[@]}" -d "$U" -c "ALTER EXTENSION maludb_core UPDATE" || { echo "FAIL  the update chain from $FLOOR stops" >&2; exit 1; }
+got=$("${P[@]}" -t -A -d "$U" -c "SELECT extversion FROM pg_extension WHERE extname = 'maludb_core'")
+[ "$got" = "$TARGET" ] || { echo "FAIL  the update chain from $FLOOR ends at $got, not $TARGET" >&2; exit 1; }
+for d in "$F" "$U"; do
+    "${P[@]}" -d "$d" -f "$ROOT/scripts/maludb-ext-snapshot.sql" | sed '/^=== INFORMATIONAL/,$d' > "$OUT/$d.txt"
+done
+lines=$(wc -l < "$OUT/$F.txt")
+[ "$lines" -gt 1000 ] || { echo "the snapshot is implausibly short ($lines lines)" >&2; exit 2; }
+if diff -u --label fresh --label upgraded "$OUT/$F.txt" "$OUT/$U.txt" > "$OUT/diff.txt"; then
+    echo "PASS  upgraded from $FLOOR equals fresh $TARGET ($lines snapshot lines)"
+else
+    head -200 "$OUT/diff.txt"
+    echo "FAIL  the catalog of a database upgraded from $FLOOR differs from a fresh $TARGET" >&2
+    exit 1
+fi

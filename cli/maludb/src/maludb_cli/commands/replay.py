@@ -12,7 +12,7 @@ def register(sub) -> None:
     p = sub.add_parser("replay", help="Replay an Episode Object under a chosen temporal mode.")
     p.add_argument("--episode-id", type=int, required=True)
     p.add_argument("--mode",
-        choices=("current_valid", "historical_valid", "as_of_transaction_time", "full_bitemporal"),
+        choices=("current_valid", "historical", "as_of_transaction_time", "full_bitemporal"),
         default="current_valid")
     p.add_argument("--as-of", default=None, help="ISO timestamp for as_of_transaction_time.")
     p.set_defaults(handler=_handler)

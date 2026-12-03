@@ -77,6 +77,9 @@ class LogsdSmoke(unittest.TestCase):
                 time.sleep(0.05)
 
         cls.tmpdir = tempfile.mkdtemp(prefix="logsd-smoke-")
+        # The operator's allowances: where the service may write and post.
+        os.environ["MALUDB_LOGSD_FILE_ROOT"] = cls.tmpdir
+        os.environ["MALUDB_LOGSD_HTTP_HOSTS"] = f"127.0.0.1:{cls.collector_port}"
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -117,10 +120,16 @@ class LogsdSmoke(unittest.TestCase):
             cur.execute(
                 "SELECT audit_event('logsd_smoke_kind', NULL, NULL, '{\"i\":2}'::jsonb, NULL)")
 
+        # As in the http test: catch up with whatever the database already holds.
         worker = Worker(self.pool, batch_size=100)
-        summary = worker.iterate_once()
-        self.assertGreaterEqual(summary["records"], 2)
-        self.assertEqual(summary["errors"], 0)
+        total = 0
+        for _ in range(200):
+            summary = worker.iterate_once()
+            self.assertEqual(summary["errors"], 0)
+            total += summary["records"]
+            if summary["records"] == 0:
+                break
+        self.assertGreaterEqual(total, 2)
 
         with open(path) as f:
             lines = [json.loads(l) for l in f if l.strip()]
@@ -140,9 +149,9 @@ class LogsdSmoke(unittest.TestCase):
             cur_val = int(cur.fetchone()[0])
             self.assertGreater(cur_val, 0)
 
-            # A malu$log_drain_run row was recorded with records >= 2.
+            # malu$log_drain_run rows were recorded, with at least 2 records in all.
             cur.execute(
-                "SELECT MAX(records) FROM malu$log_drain_run "
+                "SELECT SUM(records) FROM malu$log_drain_run "
                 "WHERE drain_id = %s", (drain_id,))
             self.assertGreaterEqual(cur.fetchone()[0], 2)
 
@@ -162,10 +171,18 @@ class LogsdSmoke(unittest.TestCase):
             cur.execute(
                 "SELECT emit_event('logsd_smoke_rt', '{\"i\":2}'::jsonb)")
 
+        # A new drain starts at the beginning of the stream, so on a database
+        # that already holds events (the one pg_regress leaves) the two new
+        # ones come after the backlog: iterate until the drain has caught up.
         worker = Worker(self.pool, batch_size=100)
-        summary = worker.iterate_once()
-        self.assertGreaterEqual(summary["records"], 2)
-        self.assertEqual(summary["errors"], 0)
+        total = 0
+        for _ in range(50):
+            summary = worker.iterate_once()
+            self.assertEqual(summary["errors"], 0)
+            total += summary["records"]
+            if summary["records"] == 0:
+                break
+        self.assertGreaterEqual(total, 2)
 
         self.assertGreaterEqual(len(_Collector.received), 1)
         records = []
@@ -226,6 +243,71 @@ class LogsdSmoke(unittest.TestCase):
                 "JOIN malu$log_drain d USING (drain_id) "
                 "WHERE d.name = 'logsd_smoke_disabled'")
             self.assertEqual(cur.fetchone()[0], 0)
+
+
+class SinkDestinationRules(unittest.TestCase):
+    """No database: the rules that keep a drain inside what the operator allowed."""
+
+    def setUp(self) -> None:
+        from maludb_logsd import sinks
+        self.sinks = sinks
+        self.root = tempfile.mkdtemp(prefix="logsd-root-")
+        self.outside = tempfile.mkdtemp(prefix="logsd-outside-")
+        self._env = {k: os.environ.get(k) for k in
+                     ("MALUDB_LOGSD_FILE_ROOT", "MALUDB_LOGSD_HTTP_HOSTS")}
+        os.environ["MALUDB_LOGSD_FILE_ROOT"] = self.root
+        os.environ["MALUDB_LOGSD_HTTP_HOSTS"] = "collector.example:8443"
+
+    def tearDown(self) -> None:
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _refused(self, kind, dest, needle):
+        with self.assertRaises(self.sinks.SinkError) as cm:
+            self.sinks.make_sink(kind, dest, None)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_file_inside_the_root_is_written(self):
+        s = self.sinks.make_sink("file", {"path": os.path.join(self.root, "a.jsonl")}, None)
+        self.assertEqual(s.ship([{"x": 1}])[0], 1)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "a.jsonl")))
+
+    def test_file_outside_the_root_is_refused(self):
+        self._refused("file", {"path": os.path.join(self.outside, "a.jsonl")}, "outside the allowed")
+        self._refused("file", {"path": "/etc/cron.d/x"}, "outside the allowed")
+        self._refused("file", {"path": os.path.join(self.root, "..", os.path.basename(self.outside), "a")},
+                      "outside the allowed")
+
+    def test_file_through_a_linked_directory_is_refused(self):
+        os.symlink(self.outside, os.path.join(self.root, "link"))
+        self._refused("file", {"path": os.path.join(self.root, "link", "a.jsonl")}, "outside the allowed")
+
+    def test_file_that_is_a_link_is_not_followed(self):
+        target = os.path.join(self.outside, "victim")
+        open(target, "w").close()
+        os.symlink(target, os.path.join(self.root, "b.jsonl"))
+        s = self.sinks.make_sink("file", {"path": os.path.join(self.root, "b.jsonl")}, None)
+        with self.assertRaises(self.sinks.SinkError):
+            s.ship([{"x": 1}])
+        self.assertEqual(os.path.getsize(target), 0)
+
+    def test_file_sink_off_when_the_root_is_empty(self):
+        os.environ["MALUDB_LOGSD_FILE_ROOT"] = ""
+        self._refused("file", {"path": os.path.join(self.root, "a.jsonl")}, "disabled")
+
+    def test_http_host_must_be_allowed(self):
+        self._refused("http", {"url": "http://127.0.0.1:9/ingest"}, "not in MALUDB_LOGSD_HTTP_HOSTS")
+        self._refused("http", {"url": "file:///etc/passwd"}, "http or https")
+        os.environ["MALUDB_LOGSD_HTTP_HOSTS"] = ""
+        self._refused("http", {"url": "http://127.0.0.1:9/ingest"}, "disabled")
+
+    def test_http_never_the_metadata_range(self):
+        os.environ["MALUDB_LOGSD_HTTP_HOSTS"] = "*"
+        self._refused("http", {"url": "http://169.254.169.254/latest/"}, "link-local")
+        self.sinks.make_sink("http", {"url": "http://127.0.0.1:9/ingest"}, None)
 
 
 if __name__ == "__main__":

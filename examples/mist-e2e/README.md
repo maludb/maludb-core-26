@@ -1,6 +1,6 @@
 # MIST end-to-end test — runnable scripts
 
-These are the exact, **executed-live** scripts behind [`../../end-to-end.md`](../../end-to-end.md)
+These are the exact, **executed-live** scripts behind [`../../docs/archive/end-to-end.md`](../../docs/archive/end-to-end.md)
 (the "MIST" project walkthrough). Verified against `maludb_core` **0.86.1** on
 PostgreSQL 17, 2026-05-31.
 
@@ -37,4 +37,4 @@ before running the two SQL files.
 - `part_of` and `assigned` are seeded verb *types*, not seeded *verbs* — the
   scripts register them.
 
-See `end-to-end.md` §10 and §18 for the full findings.
+See `../../docs/archive/end-to-end.md` §10 and §18 for the full findings.

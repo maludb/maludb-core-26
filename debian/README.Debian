@@ -28,6 +28,43 @@ Two binary packages are produced from this source:
           sudo systemctl enable --now maludb-mc2dbd
           maludb-validate          # post-install acceptance check
 
+The listener's database role
+============================
+
+The package creates the OS user maludb-mc2dbd and runs the unit as it. The
+database role the listener connects as is maludb_mc2dbd (the name
+scripts/maludb-bootstrap creates and grants; the shipped PG_CONNINFO names
+it). The two names differ, so peer authentication over the Unix socket
+needs a map. In the cluster's pg_ident.conf:
+
+    mc2dbd    maludb-mc2dbd    maludb_mc2dbd
+
+and in pg_hba.conf, above the general "local all all peer" line:
+
+    local    maludb    maludb_mc2dbd    peer map=mc2dbd
+
+then reload PostgreSQL. The alternative is a password for the role and
+"host=127.0.0.1 password=..." in PG_CONNINFO (the file is 0640, owned by
+the service user).
+
+The role and its grants come from scripts/maludb-bootstrap in the source
+tree (it creates the role maludb_mc2dbd and applies the GRANT / REVOKE
+block the listener is designed for); the package does not create them. A listener that connects as a
+superuser works but is not what the grants are designed for.
+
+Upgrading
+=========
+
+A package upgrade replaces the files. Each database keeps its extension
+version until:
+
+    ALTER EXTENSION maludb_core UPDATE;
+    SELECT maludb_core.enable_memory_schema(schema_name)
+      FROM maludb_core."malu$enabled_schema";
+
+Update scripts are shipped from extension version 0.102.0. A database
+below that is not supported by this package.
+
 Building from source
 ====================
 

@@ -52,3 +52,17 @@ row, and advances the cursor on success.
 * When a drain has a `destination_secret_ref`, the secret is resolved
   via `malu$secret`'s inline path. External secret resolvers
   (file:// / https://) come in V3-SECRET-02 (Stage I).
+
+## Where a drain may write
+
+A drain's destination is a row any `maludb_memory_executor` can set, so the
+service does not trust it. The operator who runs the service allows
+destinations through its environment:
+
+| Setting | Meaning |
+|---|---|
+| `MALUDB_LOGSD_FILE_ROOT` | The directory the `file` sink may write under. Default `/var/log/maludb/drains` (create it, owned by the service user). A path outside it, through `..` or through a symbolic link is refused; the file itself is never opened through a link. Empty turns the sink off. |
+| `MALUDB_LOGSD_HTTP_HOSTS` | Comma-separated hosts (`host` or `host:port`) the `http` sink may POST to. Unset or empty turns the sink off. `*` allows any host. Only `http` and `https`; a host that resolves to a link-local address (the cloud metadata range) is always refused, and redirects are not followed. |
+
+A refused drain records the reason in `malu$log_drain_run` like any other
+failed run.

@@ -34,10 +34,10 @@ Flags:
 Output lands in the parent directory:
 
 ```
-../postgresql-18-maludb-core_0.107.1-1_amd64.deb
-../maludb-mc2dbd_0.107.1-1_amd64.deb
-../maludb_0.107.1-1_amd64.changes
-../maludb_0.107.1-1_amd64.buildinfo
+../postgresql-18-maludb-core_0.107.1-2_amd64.deb
+../maludb-mc2dbd_0.107.1-2_amd64.deb
+../maludb_0.107.1-2_amd64.changes
+../maludb_0.107.1-2_amd64.buildinfo
 ```
 
 The `-dbgsym` debug-symbol packages (.ddeb) are produced too if

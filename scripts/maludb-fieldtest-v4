@@ -356,7 +356,7 @@ def stage_cli_beta1() -> None:
     # and expose 'register' callables.
     try:
         sys.path.insert(0,
-            "/home/maludb/maludb-core/cli/maludb/src")
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cli/maludb/src"))
         from maludb_cli.commands import pageindex, chatindex  # noqa: F401
         _check("maludb_cli.commands.pageindex importable",
                callable(getattr(pageindex, "register", None)))
@@ -370,7 +370,7 @@ def stage_sdk_beta1() -> None:
     _section("beta.1 (V4-SDK-01) — Python SDK V4 surface")
     try:
         sys.path.insert(0,
-            "/home/maludb/maludb-core/drivers/python/src")
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "drivers/python/src"))
         from maludb import MaluDBClient
         v4_methods = {
             "pageindex_build", "pageindex_list", "pageindex_get",
