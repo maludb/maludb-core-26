@@ -1,3 +1,19 @@
+maludb (0.106.0-2) resolute; urgency=high
+
+  * Security hardening of the listener and the C extension; no schema
+    change (extension default_version stays 0.106.0). See CHANGELOG.md.
+  * maludb-mc2dbd 0.1.1: bind the configured host only (it bound every
+    interface whatever --host said); refuse a non-loopback bind without a
+    bearer token; /metrics takes the bearer token; single-pass
+    argv_template substitution (a self-referencing argument looped until
+    out of memory); run_as_user fails closed; upstream HTTP limited to
+    http/https and to max_output_bytes while receiving.
+  * postgresql-18-maludb-core: bounds and NULL checks in the ANN and
+    exact vector search functions; jwt_verify no longer reads released
+    memory and enforces exp/nbf; topk state and secret-file size checks.
+
+ -- Edward Honour <ed@maludb.org>  Wed, 02 Dec 2026 21:30:56 +0000
+
 maludb (0.106.0-1) resolute; urgency=medium
 
   * Platform conversion: Ubuntu 26.04 LTS (resolute) + PostgreSQL 18.

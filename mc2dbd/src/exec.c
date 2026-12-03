@@ -41,6 +41,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pwd.h>
 #include <signal.h>
 #include <sys/select.h>
@@ -184,80 +185,108 @@ build_envelope(const exec_meta *m,
     return out;
 }
 
+/* Render one argument value as a malloc'd string. */
+static char *
+render_value(json_t *val)
+{
+    char *out = NULL;
+    if (json_is_string(val))        out = strdup(json_string_value(val));
+    else if (json_is_integer(val)) { if (asprintf(&out, "%lld", (long long) json_integer_value(val)) < 0) out = NULL; }
+    else if (json_is_real(val))    { if (asprintf(&out, "%.17g", json_real_value(val)) < 0) out = NULL; }
+    else if (json_is_true(val))     out = strdup("true");
+    else if (json_is_false(val))    out = strdup("false");
+    else if (json_is_null(val))     out = strdup("null");
+    else                            out = json_dumps(val, JSON_COMPACT);
+    return out ? out : strdup("");
+}
+
 /* Substitute {{key}} placeholders in `src` against `arguments`. Returns
- * a malloc'd string the caller must free. Unmatched placeholders are
- * left as-is. Non-scalar argument values are serialized to compact JSON.
+ * a malloc'd string the caller must free (NULL on allocation failure).
+ * Unmatched placeholders are left as-is. Non-scalar argument values are
+ * serialized to compact JSON.
  *
- * O((|src| + max-value-len) × |arguments|) — fine for argv tokens.
+ * One left-to-right pass over the template: text that came from an
+ * argument value is appended to the output and never scanned again. So a
+ * value that contains a placeholder — its own or another key's — is
+ * copied literally. (The earlier per-key rewrite loop rescanned its own
+ * output: {"a":"x {{a}}"} never terminated, and {"a":"{{b}}"} pulled a
+ * second argument into a slot the template never gave it.)
  */
 static char *
 substitute_placeholders(const char *src, json_t *arguments)
 {
-    char *result = strdup(src ? src : "");
-    if (!arguments || !json_is_object(arguments)) return result;
+    if (!src) src = "";
+    if (!arguments || !json_is_object(arguments)) return strdup(src);
 
-    const char *key;
-    json_t     *val;
-    json_object_foreach(arguments, key, val) {
-        /* Render value as a heap-allocated string. */
-        char *value_str = NULL;
-        int ar;
-        (void) ar;
-        if (json_is_string(val)) {
-            value_str = strdup(json_string_value(val));
-        } else if (json_is_integer(val)) {
-            ar = asprintf(&value_str, "%lld", (long long) json_integer_value(val));
-            if (ar < 0) value_str = NULL;
-        } else if (json_is_real(val)) {
-            ar = asprintf(&value_str, "%.17g", json_real_value(val));
-            if (ar < 0) value_str = NULL;
-        } else if (json_is_true(val))  { value_str = strdup("true");  }
-        else if (json_is_false(val))   { value_str = strdup("false"); }
-        else if (json_is_null(val))    { value_str = strdup("null");  }
-        else { value_str = json_dumps(val, JSON_COMPACT); }
-        if (!value_str) value_str = strdup("");
+    size_t cap = strlen(src) + 64, len = 0;
+    char  *out = malloc(cap);
+    if (!out) return NULL;
 
-        /* Build the "{{key}}" placeholder. */
-        char *placeholder = NULL;
-        ar = asprintf(&placeholder, "{{%s}}", key);
-        if (ar < 0 || !placeholder) { free(value_str); continue; }
+#define SUBST_APPEND(ptr, n)                                         \
+    do {                                                             \
+        size_t n_ = (n);                                             \
+        if (len + n_ + 1 > cap) {                                    \
+            size_t nc = cap * 2;                                     \
+            while (nc < len + n_ + 1) nc *= 2;                       \
+            char *nd = realloc(out, nc);                             \
+            if (!nd) { free(out); return NULL; }                     \
+            out = nd; cap = nc;                                      \
+        }                                                            \
+        memcpy(out + len, (ptr), n_);                                \
+        len += n_;                                                   \
+    } while (0)
 
-        /* Replace every occurrence. */
-        size_t ph_len  = strlen(placeholder);
-        size_t val_len = strlen(value_str);
-        for (;;) {
-            char *hit = strstr(result, placeholder);
-            if (!hit) break;
-            size_t prefix_len = (size_t) (hit - result);
-            size_t suffix_len = strlen(hit + ph_len);
-            char  *next = malloc(prefix_len + val_len + suffix_len + 1);
-            if (!next) break;
-            memcpy(next, result, prefix_len);
-            memcpy(next + prefix_len, value_str, val_len);
-            memcpy(next + prefix_len + val_len, hit + ph_len, suffix_len + 1);
-            free(result);
-            result = next;
+    const char *p = src;
+    while (*p) {
+        const char *open = strstr(p, "{{");
+        if (!open) { SUBST_APPEND(p, strlen(p)); break; }
+        SUBST_APPEND(p, (size_t) (open - p));
+
+        const char *close = strstr(open + 2, "}}");
+        if (!close) { SUBST_APPEND(open, strlen(open)); break; }
+
+        size_t  klen = (size_t) (close - (open + 2));
+        json_t *val  = NULL;
+        char   *key  = strndup(open + 2, klen);
+        if (key) { val = json_object_get(arguments, key); free(key); }
+
+        if (val) {
+            char *v = render_value(val);
+            if (!v) { free(out); return NULL; }
+            SUBST_APPEND(v, strlen(v));
+            free(v);
+            p = close + 2;
+        } else {
+            /* Not an argument name: keep the braces and look again from
+             * just past them, so "{{{{a}}" still finds {{a}}. */
+            SUBST_APPEND(open, 2);
+            p = open + 2;
         }
-        free(placeholder);
-        free(value_str);
     }
-    return result;
+#undef SUBST_APPEND
+    out[len] = '\0';
+    return out;
 }
 
 /* Build a NULL-terminated argv array. argv[0] is command_path; remaining
  * slots come from argv_template with R1.1-1.1 {{key}} placeholder
  * substitution against the tools/call arguments object. Returns malloc'd
  * argv whose entries are also malloc'd. */
+static void free_argv(char **argv);
+
 static char **
 build_argv(const exec_meta *m, json_t *arguments)
 {
     size_t n = m->argv_template ? json_array_size(m->argv_template) : 0;
     char **argv = calloc(n + 2, sizeof(char *));
+    if (!argv) return NULL;
     argv[0] = strdup(m->command_path);
+    if (!argv[0]) { free(argv); return NULL; }
     for (size_t i = 0; i < n; i++) {
         json_t *e = json_array_get(m->argv_template, i);
         const char *s = json_is_string(e) ? json_string_value(e) : "";
         argv[1 + i] = substitute_placeholders(s, arguments);
+        if (!argv[1 + i]) { free_argv(argv); return NULL; }
     }
     argv[1 + n] = NULL;
     return argv;
@@ -357,15 +386,20 @@ run_child(const exec_meta *m,
         close(sout[0]); close(sout[1]);
         close(serr[0]); close(serr[1]);
 
-        /* Optional run_as_user. Best-effort: only honored if we are root
-         * AND the user exists. Otherwise we keep our own creds and the
-         * audit row is what the operator inspects. */
-        if (m->run_as_user && getuid() == 0) {
+        /* Optional run_as_user, honored when the listener runs as root.
+         * A tool that names a user must run as that user or not at all:
+         * an unknown user, or any failure to drop the group list, the
+         * group or the user, ends the child (exit 126) instead of
+         * running the tool with root's identity. When the listener is
+         * not root it cannot switch users; the tool runs as the
+         * listener's own unprivileged user, as before. */
+        if (m->run_as_user && m->run_as_user[0] && getuid() == 0) {
             struct passwd *pw = getpwnam(m->run_as_user);
-            if (pw) {
-                if (setgid(pw->pw_gid) != 0) _exit(126);
-                if (setuid(pw->pw_uid) != 0) _exit(126);
-            }
+            if (!pw) _exit(126);
+            if (initgroups(pw->pw_name, pw->pw_gid) != 0) _exit(126);
+            if (setgid(pw->pw_gid) != 0) _exit(126);
+            if (setuid(pw->pw_uid) != 0) _exit(126);
+            if (setuid(0) == 0 && pw->pw_uid != 0) _exit(126);  /* must not be reversible */
         }
         if (m->working_dir && m->working_dir[0]) {
             if (chdir(m->working_dir) != 0) _exit(126);
@@ -566,6 +600,11 @@ dispatch_external_exec(PGconn *conn,
     }
 
     char **argv = build_argv(&meta, arguments);
+    if (!argv) {
+        set_err(out, MC2DB_ERR_INTERNAL, "out-of-memory building the tool's arguments");
+        free(envelope); exec_meta_free(&meta);
+        return;
+    }
     char **envp = build_envp(&meta);
 
     char  *out_buf = malloc((size_t) meta.max_output_bytes + 1);

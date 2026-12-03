@@ -143,12 +143,12 @@ PG_FUNCTION_INFO_V1(maludb_exact_vector_search_c);
 Datum
 maludb_exact_vector_search_c(PG_FUNCTION_ARGS)
 {
-    int64        compartment_id = PG_GETARG_INT64(0);
-    bytea       *qbytea         = PG_GETARG_BYTEA_PP(1);
-    int32        k              = PG_GETARG_INT32(2);
-    text        *metric_arg     = PG_ARGISNULL(3) ? NULL : PG_GETARG_TEXT_PP(3);
+    int64        compartment_id;
+    bytea       *qbytea;
+    int32        k;
+    text        *metric_arg;
     const float *qvec;
-    int32        qdim           = decode_vec(qbytea, &qvec);
+    int32        qdim;
     int          metric         = MALUDB_METRIC_COSINE;
     HeapEntry   *heap;
     int          heap_n         = 0;
@@ -160,6 +160,18 @@ maludb_exact_vector_search_c(PG_FUNCTION_ARGS)
     Tuplestorestate *tupstore;
     MemoryContext   per_query_ctx;
     MemoryContext   oldctx;
+
+    /* Not STRICT (the metric may be NULL), so check the rest here:
+     * detoasting a NULL datum takes the whole backend down. */
+    if (PG_ARGISNULL(0) || PG_ARGISNULL(1) || PG_ARGISNULL(2))
+        ereport(ERROR,
+                (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+                 errmsg("exact_vector_search: compartment, query and limit must not be NULL")));
+    compartment_id = PG_GETARG_INT64(0);
+    qbytea         = PG_GETARG_BYTEA_PP(1);
+    k              = PG_GETARG_INT32(2);
+    metric_arg     = PG_ARGISNULL(3) ? NULL : PG_GETARG_TEXT_PP(3);
+    qdim           = decode_vec(qbytea, &qvec);
 
     if (k <= 0)
         ereport(ERROR,

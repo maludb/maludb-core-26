@@ -31,12 +31,16 @@
 #include "utils/jsonb.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/timestamp.h"
+#include "datatype/timestamp.h"
 #include "miscadmin.h"
 
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
 
+#include <errno.h>
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -180,8 +184,9 @@ jwt_split(const char *jwt, size_t jwt_len,
  * need to spin up jsonb parsing for header / payload. Whitespace is
  * tolerated; nested objects / arrays / numbers are skipped.
  */
-static char *
-json_get_string(const char *json, size_t json_len, const char *field)
+/* Offset of the first byte of the value of top-level `field`, or -1. */
+static ssize_t
+json_locate(const char *json, size_t json_len, const char *field)
 {
     size_t flen = strlen(field);
     size_t i = 0;
@@ -189,7 +194,6 @@ json_get_string(const char *json, size_t json_len, const char *field)
     int in_str = 0;
     int esc = 0;
 
-    /* Find top-level field. */
     while (i < json_len)
     {
         char c = json[i];
@@ -215,7 +219,7 @@ json_get_string(const char *json, size_t json_len, const char *field)
                 if (kc == '"') break;
                 j++;
             }
-            if (j >= json_len) return NULL;
+            if (j >= json_len) return -1;
             size_t klen = j - start;
             int is_field = (depth == 1 && klen == flen
                             && memcmp(json + start, field, flen) == 0);
@@ -231,24 +235,7 @@ json_get_string(const char *json, size_t json_len, const char *field)
                                      || json[i] == '\n' || json[i] == '\r'))
                 i++;
             if (is_field)
-            {
-                if (i >= json_len || json[i] != '"') return NULL;
-                i++;
-                size_t vstart = i;
-                while (i < json_len)
-                {
-                    char vc = json[i];
-                    if (vc == '\\') { i += 2; continue; }
-                    if (vc == '"') break;
-                    i++;
-                }
-                if (i >= json_len) return NULL;
-                size_t vlen = i - vstart;
-                char *result = palloc(vlen + 1);
-                memcpy(result, json + vstart, vlen);
-                result[vlen] = '\0';
-                return result;
-            }
+                return i < json_len ? (ssize_t) i : -1;
             /* skip value */
             continue;
         }
@@ -256,7 +243,64 @@ json_get_string(const char *json, size_t json_len, const char *field)
         if (c == '}' || c == ']') depth--;
         i++;
     }
-    return NULL;
+    return -1;
+}
+
+static char *
+json_get_string(const char *json, size_t json_len, const char *field)
+{
+    ssize_t at = json_locate(json, json_len, field);
+    size_t  i;
+
+    if (at < 0 || json[at] != '"') return NULL;
+    i = (size_t) at + 1;
+    {
+        size_t vstart = i;
+        while (i < json_len)
+        {
+            char vc = json[i];
+            if (vc == '\\') { i += 2; continue; }
+            if (vc == '"') break;
+            i++;
+        }
+        if (i >= json_len) return NULL;
+        size_t vlen = i - vstart;
+        char *result = palloc(vlen + 1);
+        memcpy(result, json + vstart, vlen);
+        result[vlen] = '\0';
+        return result;
+    }
+}
+
+/* Read top-level `field` as a JSON number (the NumericDate of exp/nbf).
+ * Returns 0 when the field is absent, 1 with *out set when it is a
+ * number, -1 when it is present but anything else. */
+static int
+json_get_number(const char *json, size_t json_len, const char *field, double *out)
+{
+    ssize_t at = json_locate(json, json_len, field);
+    char    numbuf[64];
+    size_t  n = 0;
+    char   *end = NULL;
+    double  v;
+
+    if (at < 0) return 0;
+    while ((size_t) at + n < json_len && n < sizeof(numbuf) - 1)
+    {
+        char c = json[at + n];
+        if (!((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.'
+              || c == 'e' || c == 'E'))
+            break;
+        numbuf[n++] = c;
+    }
+    if (n == 0 || n == sizeof(numbuf) - 1) return -1;
+    numbuf[n] = '\0';
+    errno = 0;
+    v = strtod(numbuf, &end);
+    if (errno != 0 || end == numbuf || *end != '\0' || isnan(v) || isinf(v))
+        return -1;
+    *out = v;
+    return 1;
 }
 
 /* Fetch the public_jwk row for a given kid via SPI. Returns the
@@ -270,6 +314,9 @@ fetch_signing_key(const char *kid, char **out_alg, char **out_jwk, int *found)
     HeapTuple row;
     TupleDesc tdesc;
     bool   isnull;
+    /* Remember the caller's context before SPI_connect switches away
+     * from it: whatever is returned must outlive SPI_finish. */
+    MemoryContext caller_cxt = CurrentMemoryContext;
 
     *found  = 0;
     *out_alg = NULL;
@@ -301,7 +348,7 @@ fetch_signing_key(const char *kid, char **out_alg, char **out_jwk, int *found)
     tdesc = SPI_tuptable->tupdesc;
 
     {
-        MemoryContext oldcxt = MemoryContextSwitchTo(CurrentMemoryContext);
+        MemoryContext oldcxt = MemoryContextSwitchTo(caller_cxt);
         Datum d_alg = SPI_getbinval(row, tdesc, 1, &isnull);
         if (!isnull)
         {
@@ -471,6 +518,39 @@ maludb_jwt_verify(PG_FUNCTION_ARGS)
         char *payload_text = palloc(payload_dlen + 1);
         memcpy(payload_text, payload_bytes, payload_dlen);
         payload_text[payload_dlen] = '\0';
+
+        /* The signature only says who issued the token. RFC 7519 4.1.4 /
+         * 4.1.5: a token past its `exp`, or before its `nbf`, must not be
+         * accepted. Both are optional; when present they must be numbers.
+         * Checked after the signature so an unsigned token learns nothing
+         * about the server's clock. */
+        {
+            double now_s = (double) GetCurrentTimestamp() / 1000000.0
+                + (double) (POSTGRES_EPOCH_JDATE - UNIX_EPOCH_JDATE) * 86400.0;
+            double when = 0;
+            int    rc;
+
+            rc = json_get_number(payload_text, payload_dlen, "exp", &when);
+            if (rc < 0)
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                         errmsg("maludb_jwt_verify: 'exp' is not a number")));
+            if (rc > 0 && now_s >= when)
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                         errmsg("maludb_jwt_verify: token has expired")));
+
+            rc = json_get_number(payload_text, payload_dlen, "nbf", &when);
+            if (rc < 0)
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                         errmsg("maludb_jwt_verify: 'nbf' is not a number")));
+            if (rc > 0 && now_s < when)
+                ereport(ERROR,
+                        (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                         errmsg("maludb_jwt_verify: token is not valid yet")));
+        }
+
         emit_claim_row(fcinfo, payload_text, payload_dlen);
         PG_RETURN_NULL();
     }

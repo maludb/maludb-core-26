@@ -34,11 +34,21 @@ The listener also exposes a Prometheus-compatible
 endpoint and a
 .B /healthz
 liveness probe.
+.B /metrics
+takes the same bearer token as the MCP paths whenever one is configured;
+.B /healthz
+is always open.
 .SH OPTIONS
 .TP
 .BR \-\-host " " \fIHOST\fR
-Bind host. Default
+Bind host: an address or a name (the IPv4 address is preferred when a
+name has both), or
+.B *
+for every IPv4 interface. Default
 .IR 127.0.0.1 .
+The listener binds this address only. An address other than loopback is
+refused unless a bearer token is configured, and a host that does not
+resolve is an error.
 .TP
 .BR \-\-port " " \fIPORT\fR
 Bind port. Default

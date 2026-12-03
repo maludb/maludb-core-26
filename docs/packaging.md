@@ -111,7 +111,7 @@ extension to confirm nothing slipped:
 
 ```bash
 make installcheck PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
-# expected: All 104 tests passed.
+# expected: All 105 tests passed.
 ```
 
 ## Known issues

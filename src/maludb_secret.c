@@ -138,13 +138,17 @@ read_file_secret(const char *path, char *err, size_t errlen)
         return NULL;
     }
 
-    cap = (st.st_size > 0 && st.st_size < (1 << 20)) ? (size_t) st.st_size : 65536;
-    if (cap > (1 << 20))                                /* 1 MiB cap */
+    /* A secret larger than 1 MiB is a mistake; say so instead of
+     * returning its first 64 KiB as if that were the secret. A size of
+     * zero is what some pseudo-files report, so those are read up to
+     * 64 KiB. */
+    if (st.st_size > (1 << 20))                         /* 1 MiB cap */
     {
         close(fd);
         snprintf(err, errlen, "secret file %s exceeds 1 MiB", path);
         return NULL;
     }
+    cap = st.st_size > 0 ? (size_t) st.st_size : 65536;
     buf = palloc(cap + 1);
     len = 0;
     while ((n = read(fd, buf + len, cap - len)) > 0)

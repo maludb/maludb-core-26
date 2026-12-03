@@ -91,21 +91,28 @@ jobs:
         run: make -C mc2dbd PG_CONFIG="$PG_CONFIG"
 
       - name: Provision maludb role + database for mc2dbd service tests
-        # NON-GATING: the mc2dbd service-test CI harness needs rehab. This
-        # provisioning collides with the extension's NOLOGIN `maludb` role
-        # now that installcheck runs CREATE EXTENSION first (role already
-        # exists). Tracked as a follow-up; informational until then.
-        continue-on-error: true
+        # installcheck has already run CREATE EXTENSION, which creates the
+        # cluster-wide role `maludb` as NOLOGIN. The service tests log in
+        # as that role, so it is altered when it exists and created when
+        # it does not.
         run: |
           set -euxo pipefail
-          psql -h /var/run/postgresql -U postgres -c "CREATE ROLE maludb LOGIN SUPERUSER;"
+          psql -h /var/run/postgresql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'maludb') THEN
+              ALTER ROLE maludb LOGIN SUPERUSER;
+            ELSE
+              CREATE ROLE maludb LOGIN SUPERUSER;
+            END IF;
+          END
+          $$;
+          SQL
           psql -h /var/run/postgresql -U postgres -c "CREATE DATABASE maludb OWNER maludb;"
           psql -U maludb -d maludb -c "CREATE EXTENSION maludb_core CASCADE;"
           psql -U maludb -d maludb -c "SELECT extname, extversion FROM pg_extension WHERE extname='maludb_core';"
 
       - name: Run mc2dbd service tests
-        # NON-GATING: depends on the provisioning step above (see note).
-        continue-on-error: true
         env:
           PGUSER: maludb
           PGDATABASE: maludb

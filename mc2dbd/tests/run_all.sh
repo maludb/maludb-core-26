@@ -63,9 +63,11 @@ DROP SCHEMA   IF EXISTS app_r107 CASCADE;
 DELETE FROM malu\$mc2db_invocation
  WHERE tool_id IN (SELECT tool_id FROM malu\$mc2db_tool
                    WHERE tool_name IN
-                     ('maludb.r11.echo_external','maludb.r11.slow_external'));
+                     ('maludb.r11.echo_external','maludb.r11.slow_external',
+                      'maludb.r111.argv_substitute'));
 DELETE FROM malu\$mc2db_tool
- WHERE tool_name IN ('maludb.r11.echo_external','maludb.r11.slow_external');
+ WHERE tool_name IN ('maludb.r11.echo_external','maludb.r11.slow_external',
+                     'maludb.r111.argv_substitute');
 EOF
 }
 
@@ -164,14 +166,60 @@ else
     ko "healthz did not return ok"
 fi
 
-# 1b. metrics — Prometheus text format on /metrics (C6, R1.1).
-METRICS="$(curl -fsS "http://${HOST}:${PORT}/metrics" 2>/dev/null || echo "")"
+# 1b. metrics — Prometheus text format on /metrics (C6, R1.1). The
+# endpoint takes the bearer token whenever one is configured.
+METRICS="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://${HOST}:${PORT}/metrics" 2>/dev/null || echo "")"
 if echo "$METRICS" | grep -q '^maludb_mc2dbd_up 1$' \
    && echo "$METRICS" | grep -q '^# TYPE maludb_mc2dbd_invocations_total counter$' \
    && echo "$METRICS" | grep -q '^# TYPE maludb_model_request_count gauge$'; then
     ok "/metrics exposes maludb_mc2dbd_up + invocations + model_request counters"
 else
     ko "/metrics missing expected metric families: $(echo "$METRICS" | head -5 | tr '\n' '|')"
+fi
+
+# 1c. /metrics without the token, and with a wrong one, is refused.
+CODE_NONE="$(curl -s -o /dev/null -w '%{http_code}' "http://${HOST}:${PORT}/metrics")"
+CODE_BAD="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}x" "http://${HOST}:${PORT}/metrics")"
+if [ "$CODE_NONE" = "401" ] && [ "$CODE_BAD" = "401" ]; then
+    ok "/metrics requires the bearer token"
+else
+    ko "/metrics without a valid token returned ${CODE_NONE}/${CODE_BAD}, expected 401/401"
+fi
+
+# 1d. --host is honoured: the socket is bound to the loopback address
+# only, not to every interface.
+if command -v ss >/dev/null 2>&1; then
+    BOUND="$(ss -Hltn "sport = :${PORT}" | awk '{print $4}' | sort -u | tr '\n' ' ')"
+    if [ "$BOUND" = "${HOST}:${PORT} " ]; then
+        ok "listener is bound to ${HOST}:${PORT} only"
+    else
+        ko "listener bound to '${BOUND}', expected '${HOST}:${PORT}'"
+    fi
+fi
+
+# 1e. A non-loopback bind without a token is refused at start-up.
+REFUSE_LOG="$(mktemp -t mc2dbd-refuse-XXXXXX.log)"
+REFUSE_RC=0
+env -u BEARER_TOKEN -u MALUDB_MC2DBD_TOKEN timeout 10 \
+    "$BIN" --foreground --host 0.0.0.0 --port "$((PORT + 1))" \
+    --pg-conninfo "host=/var/run/postgresql user=${PGUSER} dbname=${PGDATABASE}" \
+    >"$REFUSE_LOG" 2>&1 || REFUSE_RC=$?
+if [ "$REFUSE_RC" -eq 4 ] && grep -q 'without a bearer token' "$REFUSE_LOG"; then
+    ok "non-loopback bind without a token is refused"
+else
+    ko "non-loopback bind without a token: exit ${REFUSE_RC}: $(head -3 "$REFUSE_LOG" | tr '\n' '|')"
+fi
+rm -f "$REFUSE_LOG"
+
+# 1f. An unresolvable --host is an error, not a silent bind to everything.
+REFUSE_RC=0
+timeout 10 "$BIN" --foreground --host "no-such-host.invalid" --port "$((PORT + 1))" \
+    --pg-conninfo "host=/var/run/postgresql user=${PGUSER} dbname=${PGDATABASE}" \
+    --bearer-token "$TOKEN" >/dev/null 2>&1 || REFUSE_RC=$?
+if [ "$REFUSE_RC" -eq 4 ]; then
+    ok "unresolvable bind host is refused"
+else
+    ko "unresolvable bind host: exit ${REFUSE_RC}, expected 4"
 fi
 
 # 2. initialize
@@ -553,6 +601,54 @@ else
     ko "http_endpoint round-trip failed: $RESP"
 fi
 
+# 11j2. The output limit stops the transfer; the oversized body is an
+# upstream error, not a buffered response.
+"$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -v ON_ERROR_STOP=1 >/dev/null <<EOF
+UPDATE maludb_core.malu\$mc2db_tool SET max_output_bytes = 16
+ WHERE tool_name = 'r113.http_endpoint_echo';
+EOF
+RESP="$(post '{"jsonrpc":"2.0","id":191,"method":"tools/call",
+              "params":{"name":"r113.http_endpoint_echo",
+                        "arguments":{"hi":"there"}}}')" || RESP=""
+LIMIT_ROWS="$("$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A -c "
+SELECT count(*) FROM maludb_core.\"malu\$mc2db_invocation\"
+WHERE tool_name = 'r113.http_endpoint_echo'
+  AND error_message LIKE '%exceeds max_output_bytes=16%'")"
+if echo "$RESP" | jq -e '.result.isError == true
+                       and .result._meta.error_code == "UPSTREAM_ERROR"' >/dev/null \
+   && [ "$LIMIT_ROWS" -ge 1 ]; then
+    ok "http_endpoint: response over max_output_bytes is cut off and reported"
+else
+    ko "http_endpoint size limit wrong: $RESP"
+fi
+
+# 11j3. Only http and https are fetched: a file:// URL in a tool row
+# must not read a local file.
+FILE_URL_OK=1
+"$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<EOF || FILE_URL_OK=0
+SET search_path TO maludb_core, mc2db, public;
+SELECT mc2db.register_tool(
+    server_name => '${SERVER_NAME}',
+    tool_name   => 'r113.http_endpoint_file',
+    description => 'service test — file:// must be refused.',
+    implementation_type => 'http_endpoint',
+    impl_metadata => jsonb_build_object(
+        'endpoint_url','file:///etc/hostname',
+        'http_method','GET'));
+EOF
+if [ "$FILE_URL_OK" -eq 0 ]; then
+    ok "http_endpoint: file:// URL rejected at register time"
+else
+    RESP="$(post '{"jsonrpc":"2.0","id":192,"method":"tools/call",
+                  "params":{"name":"r113.http_endpoint_file","arguments":{}}}')" || RESP=""
+    if echo "$RESP" | jq -e '.result.isError == true' >/dev/null \
+       && ! echo "$RESP" | grep -q "$(cat /etc/hostname)"; then
+        ok "http_endpoint: file:// URL is refused by the listener"
+    else
+        ko "http_endpoint fetched a file:// URL: $RESP"
+    fi
+fi
+
 # 11k. http_endpoint missing endpoint_url is rejected at register time
 # (not at dispatch). Verify register_tool raises.
 REG_FAIL="$("$PSQL" -U "$PGUSER" -d "$PGDATABASE" -X -q -t -A -v ON_ERROR_STOP=0 <<EOF 2>&1 || true
@@ -609,6 +705,33 @@ if echo "$RESP" | jq -e '
     ok "argv_template: {{key}} substituted from arguments; unmatched left as-is"
 else
     ko "argv_template substitution wrong: $RESP"
+fi
+
+# 11m. A value that contains a placeholder is copied literally: its own
+# placeholder must not loop (the listener used to spin until it ran out
+# of memory), and another key's placeholder must not be expanded into a
+# slot the template never gave that key.
+RESP="$(curl -fsS --max-time 15 -X POST "$URL" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${TOKEN}" \
+    -d "$(jq -nc '{
+    jsonrpc:"2.0",id:61,method:"tools/call",
+    params:{name:"maludb.r111.argv_substitute",
+            arguments:{name:"x {{name}} y", age:"{{mode}}", mode:"secret"}}}')" || echo "")"
+if echo "$RESP" | jq -e '
+    .result.isError == false
+    and (.result.structuredContent.argv | index("--name=x {{name}} y")) != null
+    and (.result.structuredContent.argv | index("--age={{mode}}"))      != null
+    and (.result.structuredContent.argv | index("--mode=secret"))       != null
+' >/dev/null; then
+    ok "argv_template: placeholders inside argument values are not expanded"
+else
+    ko "argv_template self/second-order placeholder wrong: $RESP"
+fi
+if curl -fsS --max-time 5 "http://${HOST}:${PORT}/healthz" | grep -q '^ok$'; then
+    ok "listener still answers after the self-referencing argument"
+else
+    ko "listener stopped answering after the self-referencing argument"
 fi
 
 # 12. audit row: after R1.1-2 the mcp_proxy seed tool surfaces
