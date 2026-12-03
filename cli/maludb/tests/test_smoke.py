@@ -528,6 +528,33 @@ class CliSmoke(unittest.TestCase):
                 cur.execute("DELETE FROM malu$audit_event WHERE event_kind LIKE 'backup_%'")
 
 
+    def test_14b_tool_call_and_replay_modes(self):
+        # A registered sql_function tool is called with its arguments, the way
+        # the listener calls it (it used to refuse every tool with arguments).
+        rc, out, err = _run("--format", "json", "tool", "list")
+        self.assertEqual(rc, 0, err)
+        tools = {t["tool_name"]: t for t in json.loads(out)}
+        sql_tools = [n for n, t in tools.items() if t["implementation_type"] == "sql_function"]
+        self.assertTrue(sql_tools, "no sql_function tool registered")
+        name = "maludb.r10.catalog.list_objects" if "maludb.r10.catalog.list_objects" in tools else sorted(sql_tools)[0]
+        rc, out, err = _run("--format", "json", "tool", "call", "--tool", name, "--args", "{}")
+        self.assertIn(rc, (0, 1), err)          # 1 = the tool itself reported an error
+        rec = json.loads(out)
+        self.assertEqual(rec["tool"], name)
+        self.assertIn("call_id", rec)
+        self.assertNotEqual(rec.get("error"), "non_zero_arg_sql_tool_not_yet_supported")
+        rc, out, _ = _run("--format", "json", "tool", "call", "--tool", name, "--args", "[1]")
+        self.assertEqual(rc, 64)
+        rc, out, _ = _run("--format", "json", "tool", "call", "--tool", "no.such.tool")
+        self.assertEqual(rc, 65)
+        # The replay modes are the ones replay_episode accepts.
+        from maludb_cli.__main__ import _build_parser as build_parser
+        ns = build_parser().parse_args(["replay", "--episode-id", "1", "--mode", "historical"])
+        self.assertEqual(ns.mode, "historical")
+        with self.assertRaises(SystemExit):
+            with redirect_stderr(io.StringIO()):
+                build_parser().parse_args(["replay", "--episode-id", "1", "--mode", "historical_valid"])
+
     def test_15_s3_signed_url_round_trip(self):
         """Full S3 round-trip against a stdlib mock S3 (path-style HTTP).
 

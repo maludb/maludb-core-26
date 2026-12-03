@@ -36,6 +36,9 @@ PASS   = os.environ.get("MALUDB_FT_PASS")
 
 # Per-run tag so re-running doesn't collide on UNIQUE constraints.
 TAG = f"v3ft-{int(time.time())}"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# What existed before this run, so teardown removes only what the run made.
+BASELINE = {"audit": None, "event": None, "embed_queue": True}
 
 
 PASS_COUNT = 0
@@ -93,7 +96,7 @@ def _section(title: str) -> None:
 
 def stage_8_doc_consistency() -> None:
     _section("Stage 8 (V3-DOC-01/02) — doc consistency gate")
-    rc = os.system("/home/maludb/maludb-core/scripts/maludb-check-doc-consistency > /tmp/v3ft-doc.out 2>&1")
+    rc = os.system(f"'{REPO}/scripts/maludb-check-doc-consistency' > /tmp/v3ft-doc.out 2>&1")
     _check("doc-consistency script returns 0", rc == 0,
            open("/tmp/v3ft-doc.out").read().strip() if rc else "")
 
@@ -348,7 +351,7 @@ def stage_15_ops() -> None:
         eid = cur.fetchone()[0]
         _check("preview_env_create returns env_id", eid > 0)
 
-        ok = os.path.exists("/home/maludb/maludb-core/docs/v3/read-replicas.md")
+        ok = os.path.exists(os.path.join(REPO, "docs/v3/read-replicas.md"))
         _check("V3-REPL-01 doc present", ok, "docs/v3/read-replicas.md")
 
 
@@ -361,12 +364,15 @@ def teardown() -> None:
             ("DELETE FROM malu$event_delivery WHERE subscription_id IN (SELECT subscription_id FROM malu$event_subscription WHERE name = %s)", (f"{TAG}_sub",)),
             ("DELETE FROM malu$event_subscription WHERE name = %s", (f"{TAG}_sub",)),
             ("DELETE FROM malu$event WHERE event_kind = %s", (f"{TAG}_evt",)),
-            ("DELETE FROM malu$pool_presence_event WHERE presence_id IN (SELECT presence_id FROM malu$pool_presence WHERE participant_ref = 'ft-user')", ()),
-            ("DELETE FROM malu$pool_presence WHERE participant_ref = 'ft-user'", ()),
+            ("DELETE FROM malu$pool_presence_event WHERE presence_id IN (SELECT presence_id FROM malu$pool_presence WHERE participant_ref = 'ft-user' AND pool_id IN (SELECT pool_id FROM malu$active_memory_pool WHERE pool_name = %s))", (f"{TAG}_pool",)),
+            ("DELETE FROM malu$pool_presence WHERE participant_ref = 'ft-user' AND pool_id IN (SELECT pool_id FROM malu$active_memory_pool WHERE pool_name = %s)", (f"{TAG}_pool",)),
             ("DELETE FROM malu$active_memory_pool WHERE pool_name = %s", (f"{TAG}_pool",)),
-            ("DELETE FROM malu$queue_job WHERE queue_id IN (SELECT queue_id FROM malu$queue WHERE name IN (%s,'embed'))", (f"{TAG}_q",)),
+            ("DELETE FROM malu$queue_job WHERE queue_id IN (SELECT queue_id FROM malu$queue WHERE name = %s)", (f"{TAG}_q",)),
             ("DELETE FROM malu$queue WHERE name = %s", (f"{TAG}_q",)),
-            ("DELETE FROM malu$queue WHERE name = 'embed'", ()),
+            # The shared 'embed' queue is removed only when this run created it;
+            # on an installation that already had one, its jobs are not ours to delete.
+            ("DELETE FROM malu$queue_job WHERE NOT %s AND queue_id IN (SELECT queue_id FROM malu$queue WHERE name = 'embed')", (BASELINE["embed_queue"],)),
+            ("DELETE FROM malu$queue WHERE NOT %s AND name = 'embed'", (BASELINE["embed_queue"],)),
             ("DELETE FROM malu$schedule_run WHERE schedule_id IN (SELECT schedule_id FROM malu$schedule WHERE name = %s)", (f"{TAG}_sched",)),
             ("DELETE FROM malu$schedule WHERE name = %s", (f"{TAG}_sched",)),
             ("DELETE FROM malu$rest_endpoint WHERE path LIKE %s", (f"/{TAG}/%",)),
@@ -400,8 +406,11 @@ def teardown() -> None:
             # psycopg parses '%' inside LIKE patterns even when there are no
             # bind parameters; use the SQL escape '%%' or pass the LIKE
             # patterns as bind values to dodge the substitution lexer.
-            ("DELETE FROM malu$audit_event WHERE event_kind ~ '^(auth_token|secret|queue|schedule|rest_endpoint|embedding|vector|storage|source_object|log_drain|backup|preview_env|pool_presence)_' OR event_kind = 'retrieve_with_envelope'", ()),
-            ("DELETE FROM malu$event WHERE event_kind ~ '^(pool_presence|queue_enqueue|source_object_register|vector_index_record)'", ()),
+            # Audit and event rows carry no tag. Only rows written after this
+            # run started are removed (never the installation's history); with
+            # no baseline, nothing is.
+            ("DELETE FROM malu$audit_event WHERE event_id > %s AND (event_kind ~ '^(auth_token|secret|queue|schedule|rest_endpoint|embedding|vector|storage|source_object|log_drain|backup|preview_env|pool_presence)_' OR event_kind = 'retrieve_with_envelope')", (BASELINE["audit"] if BASELINE["audit"] is not None else 2**62,)),
+            ("DELETE FROM malu$event WHERE event_id > %s AND event_kind ~ '^(pool_presence|queue_enqueue|source_object_register|vector_index_record)'", (BASELINE["event"] if BASELINE["event"] is not None else 2**62,)),
         ]:
             try:
                 cur.execute(sql, args)
@@ -411,6 +420,13 @@ def teardown() -> None:
 
 def main() -> int:
     print(f"V3 field test — tag={TAG} db={DB}")
+    with conn() as c, c.cursor() as cur:
+        cur.execute("SELECT coalesce(max(event_id), 0) FROM malu$audit_event")
+        BASELINE["audit"] = cur.fetchone()[0]
+        cur.execute("SELECT coalesce(max(event_id), 0) FROM malu$event")
+        BASELINE["event"] = cur.fetchone()[0]
+        cur.execute("SELECT EXISTS (SELECT 1 FROM malu$queue WHERE name = 'embed')")
+        BASELINE["embed_queue"] = cur.fetchone()[0]
     try:
         stage_8_doc_consistency()
         stage_9_auth_secret()
