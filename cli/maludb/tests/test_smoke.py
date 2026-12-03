@@ -536,13 +536,16 @@ class CliSmoke(unittest.TestCase):
         tools = {t["tool_name"]: t for t in json.loads(out)}
         sql_tools = [n for n, t in tools.items() if t["implementation_type"] == "sql_function"]
         self.assertTrue(sql_tools, "no sql_function tool registered")
-        name = "maludb.r10.catalog.list_objects" if "maludb.r10.catalog.list_objects" in tools else sorted(sql_tools)[0]
+        # A tool the extension itself registers with the (args, context)
+        # contract; the regression suite leaves test tools of other shapes.
+        name = "maludb.catalog.describe"
+        self.assertIn(name, sql_tools)
         rc, out, err = _run("--format", "json", "tool", "call", "--tool", name, "--args", "{}")
-        self.assertIn(rc, (0, 1), err)          # 1 = the tool itself reported an error
+        self.assertEqual(rc, 0, out + err)
         rec = json.loads(out)
         self.assertEqual(rec["tool"], name)
         self.assertIn("call_id", rec)
-        self.assertNotEqual(rec.get("error"), "non_zero_arg_sql_tool_not_yet_supported")
+        self.assertIn("structuredContent", rec["payload"])
         rc, out, _ = _run("--format", "json", "tool", "call", "--tool", name, "--args", "[1]")
         self.assertEqual(rc, 64)
         rc, out, _ = _run("--format", "json", "tool", "call", "--tool", "no.such.tool")

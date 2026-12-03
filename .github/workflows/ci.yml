@@ -312,13 +312,17 @@ jobs:
           ver=$(sed -n "s/^default_version *= *'\(.*\)'.*/\1/p" maludb_core.control)
           ext=$(ls ../postgresql-18-maludb-core_*.deb)
           lst=$(ls ../maludb-mc2dbd_*.deb)
-          dpkg -c "$ext" | grep -q "extension/maludb_core--$ver.sql"
+          # Listings go to files: grep -q on a pipe closes it early, which
+          # fails dpkg under pipefail.
+          dpkg -c "$ext" > /tmp/ext.list
+          dpkg -c "$lst" > /tmp/lst.list
+          grep -q "extension/maludb_core--$ver.sql" /tmp/ext.list
           # Exactly the SQL files of the tree: nothing older than the floor.
           want=$(ls sql/extension/*.sql | xargs -n1 basename | sort)
-          got=$(dpkg -c "$ext" | grep -oE 'maludb_core--[^/]*\.sql$' | sort)
+          got=$(grep -oE 'maludb_core--[^/]*\.sql$' /tmp/ext.list | sort)
           diff <(echo "$want") <(echo "$got")
-          dpkg -c "$lst" | grep -q './usr/sbin/maludb_mc2dbd$'
-          dpkg -c "$lst" | grep -q 'maludb-mc2dbd.service$'
+          grep -q './usr/sbin/maludb_mc2dbd$' /tmp/lst.list
+          grep -q 'maludb-mc2dbd.service$' /tmp/lst.list
 
       - name: Install the packages and use them
         run: |
@@ -333,8 +337,9 @@ jobs:
           sudo -u postgres psql -At -d debcheck -c "SELECT maludb_core.maludb_core_version()"
           /usr/sbin/maludb_mc2dbd --version
           getent passwd maludb-mc2dbd
-          systemctl cat maludb-mc2dbd.service | grep -E '^User=maludb-mc2dbd$'
-          grep -q 'pg_ident map' /etc/maludb/maludb-mc2dbd.conf
+          systemctl cat maludb-mc2dbd.service > /tmp/unit.txt
+          grep -E '^User=maludb-mc2dbd$' /tmp/unit.txt
+          sudo grep -q 'pg_ident map' /etc/maludb/maludb-mc2dbd.conf
           # Not enabled by the package: the operator wires credentials first.
           ! systemctl is-enabled --quiet maludb-mc2dbd.service
 
