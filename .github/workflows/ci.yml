@@ -78,7 +78,7 @@ jobs:
 
       - name: Upload regression diffs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: regression-diffs-pg${{ matrix.pg }}
           path: |
@@ -250,7 +250,7 @@ jobs:
 
       - name: Upload sanitizer regression diffs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: regression-diffs-sanitizer
           path: |
@@ -392,7 +392,7 @@ jobs:
 
       - name: Upload scan-build report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scan-build-report
           path: scan-build-report/
