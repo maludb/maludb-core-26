@@ -28,7 +28,7 @@ jobs:
       PG_HBA: /etc/postgresql/${{ matrix.pg }}/main/pg_hba.conf
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install PostgreSQL ${{ matrix.pg }} (PGDG) + pgvector + build deps
         run: |
@@ -146,7 +146,7 @@ jobs:
     name: Doc / version consistency (V3-DOC-01)
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run scripts/maludb-check-doc-consistency
         run: scripts/maludb-check-doc-consistency
 
@@ -165,7 +165,7 @@ jobs:
       PG_HBA: /etc/postgresql/18/main/pg_hba.conf
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install PG 18 + pgvector + sanitizer runtime
         run: |
@@ -280,7 +280,7 @@ jobs:
     env:
       PG_HBA: /etc/postgresql/18/main/pg_hba.conf
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install PG 18 (PGDG) + packaging tools
         run: |
@@ -356,7 +356,7 @@ jobs:
       PG_CONFIG: /usr/lib/postgresql/18/bin/pg_config
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install PG 18 dev headers + clang static analysis
         run: |
