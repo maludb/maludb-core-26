@@ -9,8 +9,17 @@ set -e
 case "$1" in
     configure)
         echo "MaluDB core extension files installed for PostgreSQL 18."
-        echo "To enable in a database:"
-        echo "    sudo -u postgres psql -d <db> -c 'CREATE EXTENSION maludb_core CASCADE;'"
+        if [ -n "$2" ]; then
+            # An upgrade of the package: the files changed, no database did.
+            echo "A database that already has the extension keeps its version until you run:"
+            echo "    sudo -u postgres psql -d <db> -c 'ALTER EXTENSION maludb_core UPDATE;'"
+            echo "    sudo -u postgres psql -d <db> -c 'SELECT maludb_core.enable_memory_schema(schema_name) FROM maludb_core.\"malu\$enabled_schema\";'"
+            echo "The second command re-creates the tenant views of every enabled schema."
+            echo "Databases below extension version 0.102.0 are not supported by this package."
+        else
+            echo "To enable in a database:"
+            echo "    sudo -u postgres psql -d <db> -c 'CREATE EXTENSION maludb_core CASCADE;'"
+        fi
         ;;
     abort-upgrade|abort-remove|abort-deconfigure)
         ;;

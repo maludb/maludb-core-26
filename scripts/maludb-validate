@@ -223,8 +223,11 @@ fi
 # ---------------------------------------------------------------------
 # 8. End-to-end pipeline against the stub adapter (no listener needed)
 # ---------------------------------------------------------------------
+# Runs in a transaction that is rolled back: a validation run leaves no
+# account, provider, template, session or request behind.
 E2E=$(q "
-SET search_path TO maludb_core, public;
+BEGIN;
+SET LOCAL search_path TO maludb_core, public;
 DO \$\$
 DECLARE
     v_account text := 'r10_validate_$(date +%s)';
@@ -250,6 +253,7 @@ BEGIN
     IF v_response_id IS NULL THEN RAISE EXCEPTION 'no response'; END IF;
 END
 \$\$;
+ROLLBACK;
 SELECT 'e2e_ok'" 2>/dev/null || true)
 if [ "$E2E" = "e2e_ok" ]; then
     ok "end-to-end stub pipeline (account → session → context → render → submit → response)"

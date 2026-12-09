@@ -57,4 +57,4 @@ with the bug-report template. Security-sensitive reports follow
 
 ## Code of conduct
 
-Participation in this project is governed by `CODE_OF_CONDUCT.md`.
+Be civil and specific in issues and reviews.

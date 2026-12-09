@@ -7,6 +7,46 @@ versions correspond to the extension migration chain
 
 ## Unreleased
 
+### Hygiene and gates (no schema change; extension stays 0.107.1)
+
+Step 3 of the plan from the 2026-12-02 code review.
+
+- **Supported upgrade floor: 0.102.0.** `sql/extension` now holds the full
+  install script of 0.102.0, the update scripts from there, and the current
+  full install script: 11 files (5 MiB) where there were 162 (87 MiB). The 45
+  old full snapshots served no update path (PostgreSQL uses only the update
+  scripts) and were shipped in the package. A database below 0.102.0 must
+  be brought there first with a checkout of commit `add732f`;
+  `scripts/maludb-upgrade` says so instead of failing with "no update path".
+- **`scripts/maludb-check-upgrade-path`** (new, in CI): a database created
+  at the floor and updated has the same catalog as a fresh install.
+- **CI:** the sanitizer job is gating; a new job builds the Debian packages,
+  checks their contents and installs them; the CLI and log-drain tests run.
+- **Packages:** the extension's postinst says what an upgrade still needs
+  (`ALTER EXTENSION ... UPDATE`, `enable_memory_schema`); the listener's
+  shipped config and `README.Debian` describe the `pg_ident` map between
+  the OS user `maludb-mc2dbd` and the role `maludb_mc2dbd`.
+- **`maludb-logsd`:** a drain's destination is no longer trusted. The file
+  sink writes only under `MALUDB_LOGSD_FILE_ROOT` (default
+  `/var/log/maludb/drains`), never through a symbolic link; the http sink
+  posts only to hosts in `MALUDB_LOGSD_HTTP_HOSTS` (off when unset), never
+  to a link-local address, and follows no redirect. **Behaviour change**
+  for anyone running the service: set the two variables.
+- **CLI:** `maludb tool call` calls a SQL tool with its arguments, the way
+  the listener does (it refused every tool that takes arguments);
+  `maludb replay --mode historical` (the CLI offered `historical_valid`,
+  which the function rejects).
+- **Scripts:** `maludb-validate` rolls its end-to-end check back and leaves
+  no rows; `maludb-fieldtest-v3` removes only audit and event rows written
+  during its own run and leaves an existing `embed` queue alone; the field
+  tests no longer name `/home/maludb/maludb-core`.
+- **Repository:** `SECURITY.md`, the pull-request template and
+  `dependabot.yml` have content; the empty `CODE_OF_CONDUCT.md` and issue
+  templates and a stray `.DS_Store` are gone; nine documents that described
+  earlier versions moved to `docs/archive/` with a banner;
+  `maludb-check-doc-consistency` also checks the test counts, the package
+  version, the `Makefile` file list and the floor named in the README.
+
 ### Security — listener and C extension hardening (no schema change)
 
 Found by an external code review (2026-12-02) and confirmed against the

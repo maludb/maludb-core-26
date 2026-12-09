@@ -136,6 +136,14 @@ cur="$(q "SELECT extversion FROM pg_extension WHERE extname = '$EXT'" || true)"
 [ -n "$cur" ] || die "extension '$EXT' is not installed in '$DB_NAME' — run CREATE EXTENSION $EXT first"
 color '0' "    current extension version: $cur"
 
+# The tree ships update scripts from the supported floor only (the oldest full
+# install script in sql/extension). PostgreSQL would answer a database below it
+# with "no update path"; say what to do instead.
+floor="$(ls "$REPO_ROOT"/sql/extension/ 2>/dev/null | sed -n 's/^maludb_core--\([0-9.]*[0-9]\)\.sql$/\1/p' | sort -V | head -1)"
+if [ -n "$floor" ] && [ "$cur" != "$floor" ] && [ "$(printf '%s\n%s\n' "$cur" "$floor" | sort -V | head -1)" = "$cur" ]; then
+    die "database '$DB_NAME' is at $cur, below the supported floor $floor: this tree has no update scripts for it. Upgrade it to $floor first with a checkout of commit add732f (the last one carrying the whole chain from 0.1.0), then run this again."
+fi
+
 # ---------------------------------------------------------------------
 # 1. Build + install the extension files (needs root for the file copy).
 # ---------------------------------------------------------------------

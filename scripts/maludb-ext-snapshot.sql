@@ -2,7 +2,9 @@
 --
 -- Purpose: release-gate equivalence check between a FRESH install of the
 -- cumulative bundle (CREATE EXTENSION maludb_core) and an UPGRADED database
--- (CREATE EXTENSION ... VERSION '0.1.0' + ALTER EXTENSION ... UPDATE).
+-- (CREATE EXTENSION ... VERSION '0.102.0' + ALTER EXTENSION ... UPDATE;
+-- 0.102.0 is the supported floor, the oldest full install script shipped).
+-- scripts/maludb-check-upgrade-path runs the whole comparison.
 -- pg_dump --schema-only excludes extension member objects, so this snapshot
 -- is catalog-based. Run identically against both databases and diff:
 --

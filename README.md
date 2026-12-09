@@ -247,6 +247,14 @@ sudo -u postgres psql -c "ALTER USER app PASSWORD '#change_on_install#'"
 
 ### Upgrade an existing installation
 
+This tree upgrades from **0.102.0** or later: it ships the full install
+script of 0.102.0, every update script from there, and the current full
+install script. A database below 0.102.0 gets PostgreSQL's "no update path"
+(and a plain refusal from `scripts/maludb-upgrade`); bring it to 0.102.0
+first with a checkout of commit `add732f`, the last one that carries the
+whole chain from 0.1.0. `scripts/maludb-check-upgrade-path` proves that a
+database upgraded from the floor has the same catalog as a fresh install.
+
 Upgrading is three steps, and **all three are per-host / per-database /
 per-schema respectively** — stopping early leaves the system in a mixed state:
 

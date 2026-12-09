@@ -60,21 +60,32 @@ def _list(args) -> int:
 
 
 def _call(args) -> int:
-    """Synchronous tool call against the catalog. v0.1.0 supports
-    sql_function tools by reading the registered function_signature
-    and invoking it; non-sql_function tools route through the running
-    mc2dbd (out of scope for this in-process helper). Operators who
-    need the full MCP-shaped call should curl the mc2dbd listener.
+    """Call a sql_function tool in this session, the way the listener does.
+
+    The tool contract is func(args jsonb, context jsonb), run between
+    mc2db._begin_request and mc2db._end_request; what the tool put
+    (payload, text blocks, an error) comes back from _end_request. The
+    call runs as the connecting database role, with that role's rights,
+    and writes no malu$mc2db_invocation row: it is an operator's direct
+    call, not a listener request. Other tool kinds (subprocess, http,
+    proxy) exist only in the listener.
     """
+    import uuid
+
     try:
         call_args = json.loads(args.args)
     except json.JSONDecodeError as e:
         emit_record(args.format, {"error": f"invalid --args JSON: {e}"})
         return 64
+    if not isinstance(call_args, dict):
+        emit_record(args.format, {"error": "--args must be a JSON object"})
+        return 64
 
     with connect(args) as conn, conn.cursor() as cur:
         cur.execute("""
-            SELECT t.implementation_type, sf.function_signature
+            SELECT t.implementation_type,
+                   sf.function_signature::oid::regproc::text,
+                   pg_get_function_identity_arguments(sf.function_signature::oid)
               FROM malu$mc2db_tool t
               LEFT JOIN malu$mc2db_tool_sql_function sf ON sf.tool_id = t.tool_id
              WHERE t.tool_name = %s
@@ -85,7 +96,7 @@ def _call(args) -> int:
         if not row:
             emit_record(args.format, {"tool": args.tool, "error": "tool_not_found"})
             return 65
-        impl, fnsig = row
+        impl, fn, fn_args = row
         if impl != "sql_function":
             emit_record(args.format, {
                 "tool":  args.tool,
@@ -93,20 +104,33 @@ def _call(args) -> int:
                 "hint":  "POST a tools/call against the maludb_mc2dbd listener for non-SQL tool kinds.",
             })
             return 70
-        # SQL function signature looks like `schema.fn(arg_t1,arg_t2)`.
-        # For the alpha, the CLI only supports zero-arg SQL tools; an
-        # argument-marshalling pass lands with V3-API-01b's typed routes.
-        if "()" not in fnsig and fnsig.endswith(")"):
+        arg_types = [a.strip().split()[-1] for a in (fn_args or "").split(",") if a.strip()]
+        if arg_types != ["jsonb", "jsonb"]:
             emit_record(args.format, {
                 "tool":  args.tool,
-                "error": "non_zero_arg_sql_tool_not_yet_supported",
-                "hint":  "CLI typed-arg marshalling is a Stage 10 follow-up.",
+                "error": "tool_function_is_not_args_context",
+                "hint":  f"the tool contract is func(args jsonb, context jsonb); {fn} takes ({fn_args})",
             })
             return 70
-        cur.execute(f"SELECT {fnsig.split('(')[0]}()")
-        result = cur.fetchone()
-        cols   = [d.name for d in cur.description]
-    emit_record(args.format, {"tool": args.tool, "result": dict(zip(cols, result))})
+        call_id = str(uuid.uuid4())
+        context = {"call_id": call_id, "request_user": "maludb-cli"}
+        cur.execute("SELECT mc2db._begin_request(%s::uuid, %s)", (call_id, args.tool))
+        # fn comes from the catalog as regproc text: already quoted and qualified.
+        cur.execute(f"SELECT {fn}(%s::jsonb, %s::jsonb)",
+                    (json.dumps(call_args), json.dumps(context)))
+        returned = cur.fetchone()[0] if cur.description else None
+        cur.execute("SELECT payload, text_blocks, error_code, error_msg FROM mc2db._end_request()")
+        end = cur.fetchone()
+    payload, text_blocks, error_code, error_msg = end if end else (None, None, None, None)
+    record = {"tool": args.tool, "call_id": call_id}
+    if error_code:
+        record.update({"error": error_code, "message": error_msg})
+        emit_record(args.format, record)
+        return 1
+    record["payload"] = payload if payload is not None else returned
+    if text_blocks:
+        record["text_blocks"] = text_blocks
+    emit_record(args.format, record)
     return 0
 
 
